@@ -28,6 +28,7 @@ fn app(pool: PgPool) -> Router {
             body_limit_bytes: 1_048_576,
             cors_allowed_origins: Vec::new(),
             rate_limit_per_second: 10_000,
+            rate_limit_window: Duration::from_secs(1),
         },
         vec![reservation::routes(pool)],
         openapi,

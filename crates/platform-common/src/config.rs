@@ -22,6 +22,8 @@ pub struct Config {
     pub cors_allowed_origins: Vec<String>,
     /// Fixed-window rate limit: maximum requests per window per source IP.
     pub rate_limit_per_second: u32,
+    /// Length of the fixed rate-limit window in seconds (minimum 1).
+    pub rate_limit_window_secs: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +71,7 @@ impl Config {
         let request_timeout_ms = parse_env("REQUEST_TIMEOUT_MS", 30_000u64)?;
         let body_limit_bytes = parse_env("BODY_LIMIT_BYTES", 1_048_576usize)?;
         let rate_limit_per_second = parse_env("RATE_LIMIT_PER_SECOND", 100u32)?;
+        let rate_limit_window_secs = parse_env("RATE_LIMIT_WINDOW_SECS", 1u64)?;
 
         let cors_allowed_origins =
             parse_cors_origins(&env::var("CORS_ALLOWED_ORIGINS").unwrap_or_default());
@@ -81,6 +84,7 @@ impl Config {
             body_limit_bytes,
             cors_allowed_origins,
             rate_limit_per_second,
+            rate_limit_window_secs,
         })
     }
 }

@@ -24,6 +24,7 @@ fn mw() -> MiddlewareConfig {
         body_limit_bytes: 1_048_576,
         cors_allowed_origins: Vec::new(),
         rate_limit_per_second: 10_000,
+        rate_limit_window: Duration::from_secs(1),
     }
 }
 
@@ -324,8 +325,13 @@ async fn cors_whitelist_is_enforced(pool: PgPool) {
 
 #[sqlx::test]
 async fn rate_limit_returns_429_envelope(pool: PgPool) {
+    // A 60s window keeps the test wall-clock independent: with the default
+    // 1s window, four sequential DB-backed requests can straddle the window
+    // boundary on a slow CI runner and the over-budget request would land in
+    // a fresh window (201 instead of 429).
     let mw = MiddlewareConfig {
         rate_limit_per_second: 3,
+        rate_limit_window: Duration::from_secs(60),
         ..mw()
     };
     let app = app_with(pool, &mw, Vec::new());

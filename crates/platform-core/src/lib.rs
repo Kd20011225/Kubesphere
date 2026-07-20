@@ -43,6 +43,9 @@ pub struct MiddlewareConfig {
     pub body_limit_bytes: usize,
     pub cors_allowed_origins: Vec<String>,
     pub rate_limit_per_second: u32,
+    /// Length of the fixed rate-limit window. Defaults to 1s (per-second
+    /// limiting); tests use a longer window to stay wall-clock independent.
+    pub rate_limit_window: Duration,
 }
 
 impl From<&Config> for MiddlewareConfig {
@@ -52,6 +55,7 @@ impl From<&Config> for MiddlewareConfig {
             body_limit_bytes: c.body_limit_bytes,
             cors_allowed_origins: c.cors_allowed_origins.clone(),
             rate_limit_per_second: c.rate_limit_per_second,
+            rate_limit_window: Duration::from_secs(c.rate_limit_window_secs.max(1)),
         }
     }
 }
@@ -127,7 +131,7 @@ pub fn build_router(
 /// legacy alike). Request order (outermost last): CORS -> rate limit ->
 /// body limit -> timeout -> handler.
 fn secure(router: Router<CoreState>, mw: &MiddlewareConfig) -> Router<CoreState> {
-    let limiter = RateLimiter::per_second(mw.rate_limit_per_second);
+    let limiter = RateLimiter::new(mw.rate_limit_per_second, mw.rate_limit_window);
     let router = router
         .layer(axum::middleware::from_fn_with_state(
             mw.request_timeout,

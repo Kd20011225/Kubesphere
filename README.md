@@ -65,6 +65,7 @@ cargo run             # 启动时自动执行 migrations，监听 :8080
 | `REQUEST_TIMEOUT_MS` | `30000` | 单请求超时（超时返回 503 `TIMEOUT`） |
 | `BODY_LIMIT_BYTES` | `1048576` | 请求体上限（超限返回 413 `PAYLOAD_TOO_LARGE`） |
 | `RATE_LIMIT_PER_SECOND` | `100` | 每源 IP 固定窗口限流（超限返回 429 `RATE_LIMITED`） |
+| `RATE_LIMIT_WINDOW_SECS` | `1` | 限流固定窗口长度（秒，最小 1） |
 | `CORS_ALLOWED_ORIGINS` | 空（禁用） | 逗号分隔 CORS 白名单 |
 | `RUST_LOG` / `LOG_FORMAT` | `info` / 文本 | 日志过滤 / `json` 结构化输出 |
 
