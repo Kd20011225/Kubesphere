@@ -1,0 +1,14 @@
+# cargo-audit configuration. The audit job stays fully enabled; only the
+# individually justified advisories below are ignored. Each entry MUST have a
+# matching risk-acceptance record in SECURITY.md.
+
+[advisories]
+ignore = [
+    # rsa 0.9.10 Marvin Attack (timing sidechannel in RSA decryption).
+    # Present in Cargo.lock ONLY via sqlx's optional `mysql` feature
+    # (sqlx -> sqlx-mysql -> rsa), which this workspace never enables
+    # (postgres-only). rsa is not in the resolved build graph and no RSA
+    # code reaches the compiled binary or the container image.
+    # Evidence + removal conditions: SECURITY.md, "RUSTSEC-2023-0071".
+    "RUSTSEC-2023-0071",
+]

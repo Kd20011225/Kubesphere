@@ -1,0 +1,11 @@
+target/
+.git/
+.env
+.env.*
+!.env.example
+docs/
+api/
+deploy/
+*.md
+Dockerfile
+.dockerignore

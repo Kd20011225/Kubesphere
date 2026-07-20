@@ -1,0 +1,18 @@
+[package]
+name = "k3s-platform"
+version.workspace = true
+edition.workspace = true
+default-run = "k3s-platform"
+
+# The platform binary: composes platform-core with its extensions. This is
+# the only crate that knows the full extension list (ADR 0002).
+
+[dependencies]
+platform-common = { path = "../platform-common" }
+platform-core = { path = "../platform-core" }
+reservation = { path = "../reservation" }
+tokio.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+utoipa.workspace = true

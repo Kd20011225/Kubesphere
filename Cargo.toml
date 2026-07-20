@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/k3s-platform",
+    "crates/platform-common",
+    "crates/platform-core",
+    "crates/reservation",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio-rustls",
+    "postgres",
+    "macros",
+    "uuid",
+    "chrono",
+    "migrate",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace", "limit", "cors", "set-header"] }
+dotenvy = "0.15"
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.17", default-features = false }
+utoipa = { version = "5", features = ["axum_extras", "chrono", "uuid"] }
+
+# Smaller, harder release binaries (used by the Docker image).
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

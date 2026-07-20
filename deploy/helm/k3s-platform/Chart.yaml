@@ -1,0 +1,14 @@
+apiVersion: v2
+name: k3s-platform
+description: |
+  Kubernetes management platform (core + extensions). Kubernetes API is the
+  source of truth for cluster resources; PostgreSQL stores platform data only.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - kubernetes
+  - platform
+  - management
+maintainers:
+  - name: k3s-platform

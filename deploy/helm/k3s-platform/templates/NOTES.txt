@@ -1,0 +1,13 @@
+{{ include "k3s-platform.fullname" . }} has been deployed.
+
+Endpoints inside the cluster:
+  API:       http://{{ include "k3s-platform.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/api/v1
+  Probes:    /livez /readyz
+  Metrics:   /metrics
+  OpenAPI:   /api-docs/openapi.json
+
+Check rollout status:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "k3s-platform.fullname" . }}
+
+DATABASE_URL is read from Secret {{ include "k3s-platform.secretName" . }}
+{{- if .Values.secret.existingSecret }} (pre-provisioned){{ else }} (chart-rendered; consider moving to an external secret store){{ end }}.

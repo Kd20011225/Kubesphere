@@ -1,0 +1,401 @@
+{
+    "openapi": "3.1.0",
+    "info": {
+        "title": "K3s Platform API",
+        "description": "Kubernetes management platform (core + extensions).\n\nConventions (ADR 0004): errors use the uniform `{code, message, request_id?}` envelope; list endpoints use `page`/`page_size` and the `Page<T>` envelope; all timestamps are RFC 3339 UTC; creation endpoints are idempotent via a client-chosen key \u2014 same key + same payload replays the original resource, same key + different payload returns 409 IDEMPOTENCY_CONFLICT.",
+        "license": {
+            "name": ""
+        },
+        "version": "0.1.0"
+    },
+    "paths": {
+        "/api/v1/clusters": {
+            "post": {
+                "tags": [
+                    "reservation"
+                ],
+                "summary": "Create a cluster.",
+                "operationId": "create_cluster",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateClusterRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "description": "Cluster created",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ClusterResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Validation error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorBody"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Cluster name already exists",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorBody"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/clusters/{id}": {
+            "get": {
+                "tags": [
+                    "reservation"
+                ],
+                "summary": "Get a cluster with its computed availability view.",
+                "operationId": "get_cluster",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "description": "Cluster id",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Cluster with availability",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ClusterResponse"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorBody"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/reservations": {
+            "post": {
+                "tags": [
+                    "reservation"
+                ],
+                "summary": "Create a reservation (idempotent via `request_id`).",
+                "operationId": "create_reservation",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateReservationRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "description": "Reservation created (or identical replay)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReservationResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Validation error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorBody"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorBody"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Cluster unavailable / insufficient CPU / idempotency-key conflict",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorBody"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/reservations/{id}/release": {
+            "post": {
+                "tags": [
+                    "reservation"
+                ],
+                "summary": "Release a reservation (idempotent: CPU is returned exactly once).",
+                "operationId": "release_reservation",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "description": "Reservation id",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Reservation released (or already released)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReservationResponse"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Reservation not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorBody"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "ClusterResponse": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "name",
+                    "enabled",
+                    "healthy",
+                    "draining",
+                    "total_cpu",
+                    "reserved_cpu",
+                    "available_cpu",
+                    "created_at",
+                    "updated_at"
+                ],
+                "properties": {
+                    "available_cpu": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Computed as `total_cpu - reserved_cpu`; never negative."
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "RFC 3339 UTC."
+                    },
+                    "draining": {
+                        "type": "boolean"
+                    },
+                    "enabled": {
+                        "type": "boolean"
+                    },
+                    "healthy": {
+                        "type": "boolean"
+                    },
+                    "id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "reserved_cpu": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "total_cpu": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "RFC 3339 UTC."
+                    }
+                }
+            },
+            "CreateClusterRequest": {
+                "type": "object",
+                "required": [
+                    "name",
+                    "total_cpu"
+                ],
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Unique cluster name (non-empty after trimming)."
+                    },
+                    "total_cpu": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Total CPU capacity; must be greater than 0.",
+                        "minimum": 1
+                    }
+                }
+            },
+            "CreateReservationRequest": {
+                "type": "object",
+                "required": [
+                    "request_id",
+                    "task_id",
+                    "cluster_id",
+                    "cpu"
+                ],
+                "properties": {
+                    "cluster_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target cluster."
+                    },
+                    "cpu": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "CPUs to reserve; must be greater than 0.",
+                        "minimum": 1
+                    },
+                    "request_id": {
+                        "type": "string",
+                        "description": "Client-chosen idempotency key. Retrying with the same key and an\nidentical payload returns the original reservation; reusing the key\nwith a different payload returns 409 IDEMPOTENCY_CONFLICT."
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Logical task this reservation belongs to."
+                    }
+                }
+            },
+            "ErrorBody": {
+                "type": "object",
+                "description": "The single error envelope returned by every endpoint.",
+                "required": [
+                    "code",
+                    "message"
+                ],
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "Machine-readable error code, e.g. `INSUFFICIENT_RESOURCE`."
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "Human-readable description (never contains internal details)."
+                    },
+                    "request_id": {
+                        "type": "string",
+                        "description": "Echo of the idempotency key when the error concerns a specific request."
+                    }
+                }
+            },
+            "ReservationResponse": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "request_id",
+                    "cluster_id",
+                    "task_id",
+                    "cpu",
+                    "status",
+                    "created_at"
+                ],
+                "properties": {
+                    "cluster_id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "cpu": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "RFC 3339 UTC."
+                    },
+                    "id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "released_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "RFC 3339 UTC; present once released."
+                    },
+                    "request_id": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "$ref": "#/components/schemas/ReservationStatus"
+                    },
+                    "task_id": {
+                        "type": "string"
+                    }
+                }
+            },
+            "ReservationStatus": {
+                "type": "string",
+                "description": "Lifecycle of a reservation, backed by the `reservation_status` PG enum.",
+                "enum": [
+                    "active",
+                    "released"
+                ]
+            }
+        }
+    },
+    "tags": [
+        {
+            "name": "reservation",
+            "description": "CPU reservation extension"
+        }
+    ]
+}

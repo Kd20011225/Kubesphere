@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt-clippy:
+    name: fmt + clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  test:
+    name: unit + integration tests
+    runs-on: ubuntu-latest
+    services:
+      # Tests never depend on a developer machine's database: every job gets
+      # a fresh PostgreSQL service container, and #[sqlx::test] creates a
+      # per-test database inside it.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: task_reservation
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/task_reservation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-features
+
+  openapi:
+    name: OpenAPI spec is up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Render spec from code
+        run: cargo run --quiet -p k3s-platform --bin dump_openapi | jq -S . > /tmp/rendered.json
+      - name: Diff against committed spec
+        run: |
+          jq -S . api/openapi.json > /tmp/committed.json
+          diff -u /tmp/committed.json /tmp/rendered.json
+
+  audit:
+    name: dependency vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  docker:
+    name: image build (non-root verified)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t k3s-platform:ci .
+      - name: Verify non-root runtime user
+        run: |
+          docker run --rm --entrypoint id k3s-platform:ci | grep -q 'uid=10001' \
+            || { echo 'container must run as uid 10001'; exit 1; }
+
+  helm:
+    name: helm lint + template (no plaintext secrets)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint deploy/helm/k3s-platform
+      - name: Template with default values renders no Secret
+        run: |
+          helm template deploy/helm/k3s-platform > /tmp/rendered.yaml
+          if grep -q '^kind: Secret' /tmp/rendered.yaml; then
+            echo 'chart rendered a Secret with default values — credentials must come from outside'
+            exit 1
+          fi
+      - name: Template renders required resources
+        run: |
+          for kind in Deployment Service ConfigMap PodDisruptionBudget NetworkPolicy ServiceAccount; do
+            grep -q "^kind: ${kind}" /tmp/rendered.yaml || { echo "missing ${kind}"; exit 1; }
+          done
+
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-cyclonedx (pinned for reproducibility)
+        run: cargo install cargo-cyclonedx --version 0.5.9 --locked
+      - name: Generate SBOM for the k3s-platform binary
+        # --target pins the graph to the Linux container platform so the SBOM
+        # is host-independent and reproducible. One file per workspace member
+        # is emitted as <member-dir>/sbom.json; the k3s-platform crate is the
+        # shipped binary and transitively covers the whole platform.
+        run: cargo cyclonedx --format json --override-filename sbom --target x86_64-unknown-linux-gnu
+      - name: Publish k3s-platform SBOM as root sbom.cdx.json
+        run: cp crates/k3s-platform/sbom.json sbom.cdx.json
+      - name: Validate SBOM
+        run: |
+          jq -e '.bomFormat == "CycloneDX"' sbom.cdx.json
+          jq -e '(.components | length) > 0' sbom.cdx.json
+          jq -r '"components: \(.components | length)"' sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 30

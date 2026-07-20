@@ -1,0 +1,83 @@
+# Default values for k3s-platform.
+
+replicaCount: 2
+
+image:
+  repository: k3s-platform
+  # Defaults to .Chart.AppVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  # A dedicated ServiceAccount is required: later milestones talk to the
+  # Kubernetes API as the platform's identity.
+  create: true
+  annotations: {}
+  name: ""
+
+service:
+  type: ClusterIP
+  port: 80
+
+# Non-secret runtime configuration (rendered into a ConfigMap).
+config:
+  dbMaxConnections: "10"
+  requestTimeoutMs: "30000"
+  bodyLimitBytes: "1048576"
+  rateLimitPerSecond: "100"
+  # Comma-separated whitelist; empty disables cross-origin browser access.
+  corsAllowedOrigins: ""
+  rustLog: "info,tower_http=info"
+  logFormat: "text"
+
+# Secret handling. TWO supported modes:
+#  1. existingSecret: name of a pre-provisioned Secret containing DATABASE_URL
+#     (recommended; e.g. managed by External Secrets / Sealed Secrets).
+#  2. databaseUrl: rendered into a Secret by this chart. NEVER commit real
+#     credentials to values files; prefer --set / --set-file at install time.
+secret:
+  existingSecret: ""
+  databaseUrl: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  # Extra ingress sources allowed to reach the API. Empty = allow all sources
+  # (the API is meant to be reachable cluster-wide); restrict in production.
+  ingressFrom: []
+  # Egress is always restricted to DNS, PostgreSQL (5432) and HTTPS (443).
+
+readinessProbe:
+  path: /readyz
+  initialDelaySeconds: 3
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+livenessProbe:
+  path: /livez
+  initialDelaySeconds: 5
+  periodSeconds: 20
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+podAnnotations: {}
+podLabels: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

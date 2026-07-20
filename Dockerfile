@@ -1,0 +1,38 @@
+# Multi-stage build: compile in a full Rust toolchain image, run in a minimal
+# Debian image as an unprivileged user.
+
+FROM rust:1-slim-bookworm AS builder
+WORKDIR /app
+
+# --- dependency layer (cached while Cargo.toml/Cargo.lock are unchanged) ---
+COPY Cargo.toml Cargo.lock ./
+COPY crates/platform-common/Cargo.toml crates/platform-common/
+COPY crates/platform-core/Cargo.toml crates/platform-core/
+COPY crates/reservation/Cargo.toml crates/reservation/
+COPY crates/k3s-platform/Cargo.toml crates/k3s-platform/
+RUN mkdir -p crates/platform-common/src crates/platform-core/src \
+             crates/reservation/src crates/k3s-platform/src/bin \
+    && echo '' > crates/platform-common/src/lib.rs \
+    && echo '' > crates/platform-core/src/lib.rs \
+    && echo '' > crates/reservation/src/lib.rs \
+    && echo 'fn main() {}' > crates/k3s-platform/src/main.rs \
+    && cargo build --release -p k3s-platform \
+    && rm -rf crates
+
+# --- real sources ---
+COPY crates ./crates
+# sqlx::migrate! embeds the migrations at compile time; touch lib.rs so cargo
+# rebuilds the local crates even though only their contents changed.
+RUN touch crates/*/src/lib.rs crates/k3s-platform/src/main.rs \
+    && cargo build --release -p k3s-platform
+
+# --- runtime ---
+FROM debian:bookworm-slim
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --no-create-home app
+COPY --from=builder /app/target/release/k3s-platform /usr/local/bin/k3s-platform
+
+USER 10001:10001
+EXPOSE 8080
+# No shell, no package manager needed at runtime; config via env only.
+ENTRYPOINT ["/usr/local/bin/k3s-platform"]
