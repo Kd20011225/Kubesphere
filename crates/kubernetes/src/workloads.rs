@@ -330,6 +330,17 @@ pub struct ImageUpdate {
 }
 
 /// Strategic-merge patch so only the named container's image changes.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/kubernetes/deployments/{ns}/{name}/image",
+    params(("ns" = String, Path), ("name" = String, Path)),
+    request_body = ImageUpdate,
+    responses(
+        (status = 200, description = "Updated deployment", body = serde_json::Value),
+        (status = 404, description = "Deployment not found", body = platform_common::error::ErrorBody),
+    ),
+    tag = "kubernetes"
+)]
 pub async fn update_deployment_image(
     State(state): State<CoreState>,
     Path((ns, name)): Path<(String, String)>,
@@ -372,6 +383,17 @@ pub async fn update_deployment_image(
 /// mechanism `kubectl rollout undo` uses: find the ReplicaSet with the
 /// previous `deployment.kubernetes.io/revision` owned by this deployment and
 /// copy its pod template back into the deployment spec.
+#[utoipa::path(
+    post,
+    path = "/api/v1/kubernetes/deployments/{ns}/{name}/rollback",
+    params(("ns" = String, Path), ("name" = String, Path)),
+    responses(
+        (status = 200, description = "Deployment rolled back to the previous revision", body = serde_json::Value),
+        (status = 404, description = "Deployment not found", body = platform_common::error::ErrorBody),
+        (status = 409, description = "No previous revision to roll back to", body = platform_common::error::ErrorBody),
+    ),
+    tag = "kubernetes"
+)]
 pub async fn rollback_deployment(
     State(state): State<CoreState>,
     Path((ns, name)): Path<(String, String)>,

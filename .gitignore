@@ -3,6 +3,10 @@
 .env.*
 !.env.example
 
+# macOS Finder metadata
+.DS_Store
+**/.DS_Store
+
 # Generated CycloneDX SBOMs (CI artifacts, not committed)
 /crates/*/sbom.json
 /sbom.cdx.json
@@ -10,3 +14,7 @@
 # Web console build artifacts
 /web/node_modules
 /web/dist
+# Playwright browsers + test output (large, CI-only)
+/web/test-results
+/web/playwright-report
+/web/.cache

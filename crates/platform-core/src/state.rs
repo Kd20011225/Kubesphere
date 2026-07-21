@@ -13,6 +13,9 @@ pub struct CoreState {
     /// Channel to the Kubernetes API server (ADR 0002). Disabled in
     /// core-only tests and deployments without a cluster.
     pub kube: KubeChannel,
+    /// Whether Kubernetes write operations are allowed (default: false —
+    /// read-only until end-user authentication lands, ADR 0005).
+    pub kube_writes_enabled: bool,
 }
 
 impl CoreState {
@@ -21,11 +24,17 @@ impl CoreState {
             pool,
             metrics,
             kube: KubeChannel::disabled("not configured"),
+            kube_writes_enabled: false,
         }
     }
 
     pub fn with_kube(mut self, kube: KubeChannel) -> Self {
         self.kube = kube;
+        self
+    }
+
+    pub fn with_kube_writes(mut self, enabled: bool) -> Self {
+        self.kube_writes_enabled = enabled;
         self
     }
 }

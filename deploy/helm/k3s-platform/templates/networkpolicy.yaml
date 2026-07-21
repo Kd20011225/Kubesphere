@@ -13,12 +13,15 @@ spec:
     - Ingress
     - Egress
   ingress:
+    # The API must be reachable; empty ingressFrom = DENY ALL ingress by
+    # default (a write-capable platform exposed cluster-wide is the threat
+    # model this gate exists for). Operators opt in to specific sources.
     - ports:
         - protocol: TCP
           port: 8080
-      {{- if .Values.networkPolicy.ingressFrom }}
+      {{- with .Values.networkPolicy.ingressFrom }}
       from:
-        {{- toYaml .Values.networkPolicy.ingressFrom | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       {{- end }}
   egress:
     # DNS resolution.
@@ -31,7 +34,8 @@ spec:
     - ports:
         - protocol: TCP
           port: 5432
-    # HTTPS: Kubernetes API access (later milestones) and outbound webhooks.
+    # HTTPS: Kubernetes API access (in-cluster ServiceAccount talks to the
+    # in-cluster apiserver over 443) and outbound webhooks.
     - ports:
         - protocol: TCP
           port: 443

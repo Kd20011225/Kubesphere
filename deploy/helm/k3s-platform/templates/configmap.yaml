@@ -12,3 +12,4 @@ data:
   CORS_ALLOWED_ORIGINS: {{ .Values.config.corsAllowedOrigins | quote }}
   RUST_LOG: {{ .Values.config.rustLog | quote }}
   LOG_FORMAT: {{ .Values.config.logFormat | quote }}
+  KUBE_WRITES_ENABLED: {{ .Values.config.kubeWritesEnabled | quote }}

@@ -29,7 +29,9 @@ TEARDOWN=0
 [[ "${1:-}" == "--teardown" ]] && TEARDOWN=1
 
 PLATFORM_PID=""
+RO_PID=""
 cleanup() {
+  [[ -n "$RO_PID" ]] && kill "$RO_PID" 2>/dev/null || true
   [[ -n "$PLATFORM_PID" ]] && kill "$PLATFORM_PID" 2>/dev/null || true
   if [[ "$TEARDOWN" == "1" ]]; then
     kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
@@ -106,7 +108,11 @@ step "5. platform binary"
 cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p k3s-platform 2>&1 | tail -1
 # Strip proxy env vars for the platform process: kind's API server is a
 # localhost endpoint and must never be routed through a corporate/dev proxy.
+# KUBE_WRITES_ENABLED=true: this script performs the full create/rollout/
+# update/rollback/delete flow, so the read-only default must be explicitly
+# lifted here (in production the operator opts in behind auth + ingress).
 DATABASE_URL="$DATABASE_URL" BIND_ADDR="$BIND_ADDR" WEB_ROOT="$REPO_ROOT/web/dist" \
+  KUBE_WRITES_ENABLED=true \
   RUST_LOG="info,platform_audit=info" \
   env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy \
   "$REPO_ROOT/target/debug/k3s-platform" >"$LOG_FILE" 2>&1 &
@@ -116,7 +122,7 @@ for i in $(seq 1 60); do
   sleep 1
   [[ "$i" == "60" ]] && { tail -30 "$LOG_FILE"; fail "platform did not become ready"; }
 done
-ok "platform ready at http://$BIND_ADDR (logs: $LOG_FILE)"
+ok "platform ready at http://$BIND_ADDR (writes ENABLED for e2e; logs: $LOG_FILE)"
 
 API="http://$BIND_ADDR/api/v1/kubernetes"
 
@@ -124,6 +130,8 @@ step "6. cluster status"
 BODY=$(curl -sf "$API/cluster")
 echo "$BODY" | grep -q '"state":"connected"' || fail "cluster not connected: $BODY"
 echo "$BODY" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("connected:", d["version"])'
+echo "$BODY" | grep -q '"write_enabled":true' \
+  || fail "cluster status must report write_enabled=true for this run: $BODY"
 
 step "7. create Deployment + Service through the platform API (server-side apply)"
 cat > /tmp/e2e-app.yaml <<'EOF'
@@ -254,11 +262,51 @@ env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u al
   K8S_E2E=1 cargo test --manifest-path "$REPO_ROOT/Cargo.toml" -p kubernetes --test kind_e2e \
   -- --test-threads=1 2>&1 | tail -5
 
-step "16. console smoke (served by the platform binary)"
+step "16. UI e2e (Playwright: create -> rollout -> logs -> update -> rollback -> delete)"
+# The acceptance flow is driven through the REAL UI, not curl: Playwright
+# clicks the Create form, watches the rollout poll, updates the image, rolls
+# back, and deletes — proving UI -> API -> Kubernetes -> watch end to end.
+(cd "$REPO_ROOT/web" && E2E_BASE_URL="http://$BIND_ADDR" npx playwright test)
+ok "Playwright UI e2e passed"
+
+step "17. console smoke (served by the platform binary)"
 curl -sf "http://$BIND_ADDR/" | grep -q '<div id="root">' || fail "console index not served"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://$BIND_ADDR/api/v1/kubernetes/does-not-exist")
 [[ "$CODE" == "404" ]] || fail "unknown API route must 404, got $CODE"
 ok "console served; API 404 envelope intact"
+
+step "18. read-only default (a fresh platform with writes DISABLED rejects writes)"
+# Spin a second platform on :8081 WITHOUT KUBE_WRITES_ENABLED and prove every
+# write method is 403 KUBE_WRITES_DISABLED while reads still pass the guard.
+RO_PORT=8081
+RO_PID=""
+DATABASE_URL="$DATABASE_URL" BIND_ADDR="127.0.0.1:$RO_PORT" WEB_ROOT="$REPO_ROOT/web/dist" \
+  RUST_LOG="warn" \
+  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy \
+  "$REPO_ROOT/target/debug/k3s-platform" >/tmp/k3s-readonly.log 2>&1 &
+RO_PID=$!
+for i in $(seq 1 60); do
+  curl -sf "http://127.0.0.1:$RO_PORT/readyz" >/dev/null 2>&1 && break
+  sleep 1
+  [[ "$i" == "60" ]] && { tail -20 /tmp/k3s-readonly.log; fail "read-only platform did not become ready"; }
+done
+for method_path in "POST /api/v1/kubernetes/apply" \
+  "POST /api/v1/kubernetes/configmaps" \
+  "DELETE /api/v1/kubernetes/namespaces/default" \
+  "POST /api/v1/kubernetes/secrets/default/nope/reveal"; do
+  M="${method_path%% *}"; P="${method_path#* }"
+  CODE=$(curl -s -o /tmp/ro.json -w '%{http_code}' -X "$M" "http://127.0.0.1:$RO_PORT$P" \
+    -H 'content-type: application/json' -d '{}' 2>/dev/null)
+  [[ "$CODE" == "403" ]] || fail "read-only instance must 403 on $M $P, got $CODE: $(cat /tmp/ro.json)"
+  grep -q '"code":"KUBE_WRITES_DISABLED"' /tmp/ro.json \
+    || fail "wrong envelope on $M $P: $(cat /tmp/ro.json)"
+done
+# Reads pass the guard (503 here: no need for it to be connected — the point
+# is it is NOT 403).
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$RO_PORT/api/v1/kubernetes/cluster")
+[[ "$CODE" == "503" || "$CODE" == "200" ]] || fail "read-only instance must still serve reads, got $CODE"
+kill "$RO_PID" 2>/dev/null || true
+ok "read-only default: every write is 403 KUBE_WRITES_DISABLED, reads pass"
 
 printf '\n\033[1;32m== M1 e2e PASSED (UI -> API -> Kubernetes -> watch) ==\033[0m\n'
 echo "cluster: kind-$CLUSTER_NAME (delete with: kind delete cluster --name $CLUSTER_NAME)"

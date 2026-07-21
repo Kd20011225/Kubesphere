@@ -9,7 +9,7 @@ use utoipa::OpenApi;
 fn main() {
     let doc = build_openapi(vec![
         reservation::openapi::ReservationApiDoc::openapi(),
-        kubernetes::openapi::KubernetesApiDoc::openapi(),
+        kubernetes::openapi::openapi(),
     ]);
     match doc.to_json() {
         Ok(json) => println!("{json}"),
