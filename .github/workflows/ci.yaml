@@ -138,6 +138,8 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - uses: helm/kind-action@v1
+        with:
+          cluster_name: kind
       # GitHub runners reach docker.io directly; no mirror needed there, and
       # the action already created a cluster named "kind" for us to reuse.
       - run: E2E_CLUSTER=kind E2E_REGISTRY_MIRROR="" scripts/e2e-kind.sh

@@ -49,7 +49,7 @@ docker info >/dev/null 2>&1 || fail "docker daemon not running"
 
 step "1. kind cluster '$CLUSTER_NAME'"
 if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
-  KIND_CONFIG=$(mktemp -t kind-config).yaml
+  KIND_CONFIG=$(mktemp "${TMPDIR:-/tmp}/kind-config-XXXXXX.yaml")
   {
     echo "kind: Cluster"
     echo "apiVersion: kind.x-k8s.io/v1alpha4"
