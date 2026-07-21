@@ -104,9 +104,43 @@ jobs:
           fi
       - name: Template renders required resources
         run: |
-          for kind in Deployment Service ConfigMap PodDisruptionBudget NetworkPolicy ServiceAccount; do
+          for kind in Deployment Service ConfigMap PodDisruptionBudget NetworkPolicy ServiceAccount ClusterRole ClusterRoleBinding; do
             grep -q "^kind: ${kind}" /tmp/rendered.yaml || { echo "missing ${kind}"; exit 1; }
           done
+
+  frontend:
+    name: frontend typecheck + build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  e2e-kind:
+    name: kind e2e (UI -> API -> Kubernetes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: helm/kind-action@v1
+      # GitHub runners reach docker.io directly; no mirror needed there, and
+      # the action already created a cluster named "kind" for us to reuse.
+      - run: E2E_CLUSTER=kind E2E_REGISTRY_MIRROR="" scripts/e2e-kind.sh
 
   sbom:
     name: SBOM (CycloneDX)

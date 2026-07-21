@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/k3s-platform",
+    "crates/kubernetes",
     "crates/platform-common",
     "crates/platform-core",
     "crates/reservation",
@@ -31,11 +32,24 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["trace", "limit", "cors", "set-header"] }
+tower-http = { version = "0.6", features = ["trace", "limit", "cors", "set-header", "fs"] }
 dotenvy = "0.15"
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.17", default-features = false }
 utoipa = { version = "5", features = ["axum_extras", "chrono", "uuid"] }
+
+# M1: Kubernetes access (ADR 0002 — core owns the access channel; the
+# `kubernetes` extension builds resource APIs on top of it).
+kube = { version = "4", default-features = false, features = [
+    "client",
+    "rustls-tls",
+    "ring",
+    "runtime",
+] }
+k8s-openapi = { version = "0.28", default-features = false, features = ["latest"] }
+serde_yaml_ng = "0.10"
+futures = "0.3"
+base64 = "0.22"
 
 # Smaller, harder release binaries (used by the Docker image).
 [profile.release]

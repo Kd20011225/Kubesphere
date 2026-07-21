@@ -36,6 +36,39 @@ pub enum AppError {
     #[error("too many requests, slow down")]
     RateLimited,
 
+    // --- Kubernetes API error model (M1) -----------------------------------
+    // The platform speaks to the API server on behalf of the UI; Kubernetes
+    // `Status` responses are mapped onto this stable set (see ADR 0003 —
+    // writes go straight to the API server, so its errors are authoritative).
+    /// No kubeconfig / in-cluster config, or the API server is unreachable.
+    #[error("kubernetes cluster is not reachable: {0}")]
+    ClusterDisconnected(String),
+
+    /// API server answered 403 (RBAC denial).
+    #[error("forbidden by kubernetes RBAC: {0}")]
+    KubeForbidden(String),
+
+    /// API server answered 404.
+    #[error("kubernetes resource not found: {0}")]
+    KubeNotFound(String),
+
+    /// API server answered 409 (optimistic-concurrency conflict, already
+    /// exists, ...). Clients should re-read and retry their change.
+    #[error("kubernetes conflict: {0}")]
+    KubeConflict(String),
+
+    /// API server answered 400/422 (validation).
+    #[error("invalid kubernetes object: {0}")]
+    KubeInvalid(String),
+
+    /// API server answered 429 (its own rate limiting / priority&fairness).
+    #[error("kubernetes API server is throttling requests: {0}")]
+    KubeThrottled(String),
+
+    /// API server answered 5xx or the transport failed mid-request.
+    #[error("kubernetes API server error: {0}")]
+    KubeUpstream(String),
+
     #[error("request body too large")]
     PayloadTooLarge,
 
@@ -55,7 +88,13 @@ impl AppError {
             | Self::ClusterUnavailable { .. }
             | Self::InsufficientResource { .. }
             | Self::IdempotencyConflict { .. } => StatusCode::CONFLICT,
-            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::RateLimited | Self::KubeThrottled(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::ClusterDisconnected(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::KubeForbidden(_) => StatusCode::FORBIDDEN,
+            Self::KubeNotFound(_) => StatusCode::NOT_FOUND,
+            Self::KubeConflict(_) => StatusCode::CONFLICT,
+            Self::KubeInvalid(_) => StatusCode::BAD_REQUEST,
+            Self::KubeUpstream(_) => StatusCode::BAD_GATEWAY,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -72,6 +111,13 @@ impl AppError {
             Self::InsufficientResource { .. } => "INSUFFICIENT_RESOURCE",
             Self::IdempotencyConflict { .. } => "IDEMPOTENCY_CONFLICT",
             Self::RateLimited => "RATE_LIMITED",
+            Self::ClusterDisconnected(_) => "CLUSTER_DISCONNECTED",
+            Self::KubeForbidden(_) => "K8S_FORBIDDEN",
+            Self::KubeNotFound(_) => "K8S_NOT_FOUND",
+            Self::KubeConflict(_) => "K8S_CONFLICT",
+            Self::KubeInvalid(_) => "K8S_INVALID",
+            Self::KubeThrottled(_) => "K8S_THROTTLED",
+            Self::KubeUpstream(_) => "K8S_UPSTREAM_ERROR",
             Self::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
             Self::Timeout => "TIMEOUT",
             Self::Internal(_) => "INTERNAL_ERROR",

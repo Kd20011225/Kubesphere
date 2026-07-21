@@ -6,3 +6,7 @@
 # Generated CycloneDX SBOMs (CI artifacts, not committed)
 /crates/*/sbom.json
 /sbom.cdx.json
+
+# Web console build artifacts
+/web/node_modules
+/web/dist

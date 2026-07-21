@@ -1,0 +1,51 @@
+# M1: the platform talks to the API server as its ServiceAccount
+# (ADR 0002/0005). This ClusterRole grants exactly what the console needs —
+# read-mostly plus create/update/delete on the resources the UI manages.
+# User-level authorization lands with OIDC (ADR 0005, M2+); until then the
+# platform identity is the gatekeeper, and Secret value reads are guarded by
+# SelfSubjectAccessReview + audit events in the platform itself.
+{{- if .Values.serviceAccount.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "k3s-platform.fullname" . }}
+  labels:
+    {{- include "k3s-platform.labels" . | nindent 4 }}
+rules:
+  # Read-only core state: nodes, namespaces, pods(+logs), events.
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces", "pods", "pods/log", "events", "resourcequotas"]
+    verbs: ["get", "list", "watch"]
+  # Managed resources: the console creates/updates/deletes these.
+  - apiGroups: [""]
+    resources: ["namespaces", "configmaps", "secrets", "persistentvolumeclaims", "services", "pods"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Permission checks behind the Secret reveal endpoint.
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["selfsubjectaccessreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "k3s-platform.fullname" . }}
+  labels:
+    {{- include "k3s-platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "k3s-platform.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k3s-platform.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

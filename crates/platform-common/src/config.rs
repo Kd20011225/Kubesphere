@@ -24,6 +24,9 @@ pub struct Config {
     pub rate_limit_per_second: u32,
     /// Length of the fixed rate-limit window in seconds (minimum 1).
     pub rate_limit_window_secs: u64,
+    /// Optional directory of the built web console (`web/dist`). Unset =
+    /// API-only mode; no static content is served.
+    pub web_root: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +75,7 @@ impl Config {
         let body_limit_bytes = parse_env("BODY_LIMIT_BYTES", 1_048_576usize)?;
         let rate_limit_per_second = parse_env("RATE_LIMIT_PER_SECOND", 100u32)?;
         let rate_limit_window_secs = parse_env("RATE_LIMIT_WINDOW_SECS", 1u64)?;
+        let web_root = env::var("WEB_ROOT").ok().filter(|v| !v.is_empty());
 
         let cors_allowed_origins =
             parse_cors_origins(&env::var("CORS_ALLOWED_ORIGINS").unwrap_or_default());
@@ -85,6 +89,7 @@ impl Config {
             cors_allowed_origins,
             rate_limit_per_second,
             rate_limit_window_secs,
+            web_root,
         })
     }
 }

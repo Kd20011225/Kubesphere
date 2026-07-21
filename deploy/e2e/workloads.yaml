@@ -1,0 +1,57 @@
+# E2E test workloads for the M1 platform. Applied into the kind cluster by
+# scripts/e2e-kind.sh. Uses nginx (pulled from the public registry by kind).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: e2e-fixture
+  namespace: default
+  labels:
+    app: e2e-fixture
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: e2e-fixture
+  template:
+    metadata:
+      labels:
+        app: e2e-fixture
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: e2e-fixture
+  namespace: default
+spec:
+  selector:
+    app: e2e-fixture
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: e2e-cron
+  namespace: default
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: hello
+              image: busybox:1.36
+              command: ["sh", "-c", "echo e2e-cron-tick"]

@@ -19,6 +19,9 @@ tower-http.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 utoipa.workspace = true
+kube.workspace = true
+k8s-openapi.workspace = true
+futures.workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1"

@@ -6,6 +6,9 @@ target/
 docs/
 api/
 deploy/
+web/node_modules/
+web/dist/
 *.md
 Dockerfile
 .dockerignore
+scripts/

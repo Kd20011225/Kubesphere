@@ -7,12 +7,14 @@
 
 pub mod extract;
 pub mod health;
+pub mod kube_channel;
 pub mod metrics;
 pub mod middleware;
 pub mod openapi;
 pub mod shutdown;
 pub mod state;
 pub mod telemetry;
+pub mod web;
 
 use std::{net::SocketAddr, time::Duration};
 

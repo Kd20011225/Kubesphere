@@ -6,7 +6,9 @@
 use std::time::Duration;
 
 use platform_common::config::Config;
-use platform_core::{CoreState, MiddlewareConfig, openapi::build_openapi};
+use platform_core::{
+    CoreState, MiddlewareConfig, kube_channel::KubeChannel, openapi::build_openapi,
+};
 use sqlx::postgres::PgPoolOptions;
 use tracing::info;
 use utoipa::OpenApi;
@@ -30,15 +32,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     reservation::migrate(&pool).await?;
     info!("database migrations applied");
 
-    let openapi = build_openapi(vec![reservation::openapi::ReservationApiDoc::openapi()]);
+    // Kubernetes channel (M1): in-cluster config first, kubeconfig fallback.
+    // The monitor keeps the connectivity state current via watch + backoff.
+    let kube = KubeChannel::connect().await;
+    kube.spawn_monitor();
 
-    let state = CoreState::new(pool.clone(), metrics_handle);
+    let openapi = build_openapi(vec![
+        reservation::openapi::ReservationApiDoc::openapi(),
+        kubernetes::openapi::KubernetesApiDoc::openapi(),
+    ]);
+
+    let state = CoreState::new(pool.clone(), metrics_handle).with_kube(kube);
     let app = platform_core::build_router(
         state,
         &MiddlewareConfig::from(&config),
-        vec![reservation::routes(pool.clone())],
+        vec![reservation::routes(pool.clone()), kubernetes::routes()],
         openapi,
     );
+
+    // Optional static console (web/dist). API paths never fall through to it.
+    let app = match &config.web_root {
+        Some(root) => {
+            info!(root, "serving web console");
+            platform_core::web::mount_console(app, root)
+        }
+        None => app,
+    };
 
     platform_core::metrics::spawn_pool_metrics(pool.clone(), Duration::from_secs(15));
 
