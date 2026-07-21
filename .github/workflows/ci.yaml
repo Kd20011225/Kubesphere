@@ -90,7 +90,7 @@ jobs:
       # Scan the SHIPPED image (OS + language layers), not just the Cargo graph
       # or the npm tree separately. Fails on HIGH/CRITICAL.
       - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@0.24.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: k3s-platform:ci
           severity: HIGH,CRITICAL
@@ -169,8 +169,9 @@ jobs:
       - run: npm run audit
       - name: Generate frontend SBOM (CycloneDX)
         run: |
-          npx --yes @cyclonedx/cyclonedx-npm@1.19.1 --output-file ../web-sbom.cdx.json --output-format=json \
-            --omit-dev-dependencies --flatten-components
+          npx --yes @cyclonedx/cyclonedx-npm@6.0.0 \
+            --output-file ../web-sbom.cdx.json --output-format json \
+            --omit dev --flatten-components
           jq -e '.bomFormat == "CycloneDX"' ../web-sbom.cdx.json
           jq -r '"npm components: \(.components | length)"' ../web-sbom.cdx.json
       - uses: actions/upload-artifact@v4
