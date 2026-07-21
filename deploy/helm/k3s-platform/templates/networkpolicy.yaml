@@ -12,17 +12,20 @@ spec:
   policyTypes:
     - Ingress
     - Egress
+  # DENY ALL ingress by default. A NetworkPolicy with policyTypes:[Ingress]
+  # and an empty/omitted `from` matches EVERY source — so to actually deny
+  # all we render `ingress: []`. Operators opt in to specific sources via
+  # networkPolicy.ingressFrom; only then does the 8080 rule appear.
+  {{- if .Values.networkPolicy.ingressFrom }}
   ingress:
-    # The API must be reachable; empty ingressFrom = DENY ALL ingress by
-    # default (a write-capable platform exposed cluster-wide is the threat
-    # model this gate exists for). Operators opt in to specific sources.
     - ports:
         - protocol: TCP
           port: 8080
-      {{- with .Values.networkPolicy.ingressFrom }}
       from:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- toYaml .Values.networkPolicy.ingressFrom | nindent 8 }}
+  {{- else }}
+  ingress: []
+  {{- end }}
   egress:
     # DNS resolution.
     - ports:

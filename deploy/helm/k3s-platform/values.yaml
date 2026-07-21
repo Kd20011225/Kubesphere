@@ -6,9 +6,9 @@ replicaCount: 2
 # DEFAULTS TO FALSE: while the platform has no end-user authentication
 # (ADR 0005), the served API is read-only — every mutating method returns
 # 403 KUBE_WRITES_DISABLED. Set to true only behind a restricted ingress and
-# (M2+) an authenticated frontend. This also controls the chart's writer RBAC
-# binding: with false, the platform's ServiceAccount has no write verbs at all
-# (defence-in-depth behind the platform's own write gate).
+# (M2+) an authenticated frontend. This SINGLE flag controls BOTH the chart's
+# writer RBAC binding AND the KUBE_WRITES_ENABLED env var the platform
+# binary reads — there is no separate switch to get out of sync.
 kubeWritesEnabled: false
 
 image:
@@ -42,9 +42,6 @@ config:
   corsAllowedOrigins: ""
   rustLog: "info,tower_http=info"
   logFormat: "text"
-  # kubeWritesEnabled mirrors the top-level flag (kept here for the ConfigMap
-  # env source; the top-level flag controls RBAC). Keep them in sync.
-  kubeWritesEnabled: "false"
 
 # Secret handling. TWO supported modes:
 #  1. existingSecret: name of a pre-provisioned Secret containing DATABASE_URL

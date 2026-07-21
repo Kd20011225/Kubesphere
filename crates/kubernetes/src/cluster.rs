@@ -31,15 +31,46 @@ pub struct ClusterStatus {
     pub write_enabled: bool,
 }
 
-/// Exact count without pulling the whole list: ask for a single item and add
-/// the server's `remainingItemCount` (set for selector-free lists).
+/// Exact count by paging through the whole list via `continue` tokens.
+/// Kubernetes' `remainingItemCount` is explicitly an *estimate* that may be
+/// absent (`ListMeta.remainingItemCount` is optional and clients must not
+/// depend on it) — summing the actual pages is the only way to report a
+/// number we can stand behind. Pages are capped at MAX_COUNT_PAGES so a
+/// pathological cluster cannot exhaust the request; nodes/namespaces never
+/// approach that.
+const COUNT_PAGE_SIZE: u32 = 500;
+const MAX_COUNT_PAGES: usize = 2000;
+
 async fn count<K>(api: &Api<K>) -> Result<usize, kube::Error>
 where
     K: kube::Resource<DynamicType = ()> + Clone + std::fmt::Debug + serde::de::DeserializeOwned,
 {
-    let list = api.list(&ListParams::default().limit(1)).await?;
-    let remaining = list.metadata.remaining_item_count.unwrap_or(0).max(0) as usize;
-    Ok(list.items.len() + remaining)
+    let mut total = 0usize;
+    let mut continue_token: Option<String> = None;
+    for _ in 0..MAX_COUNT_PAGES {
+        let mut params = ListParams::default().limit(COUNT_PAGE_SIZE);
+        if let Some(tok) = continue_token.as_deref() {
+            params = params.continue_token(tok);
+        }
+        let list = api.list(&params).await?;
+        total += list.items.len();
+        continue_token = list.metadata.continue_;
+        if continue_token.as_deref().map(|t| t.is_empty()).unwrap_or(true) {
+            return Ok(total);
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_are_sane() {
+        assert!(COUNT_PAGE_SIZE > 0);
+        assert!(MAX_COUNT_PAGES > 0);
+    }
 }
 
 #[utoipa::path(

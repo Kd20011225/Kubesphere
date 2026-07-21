@@ -269,6 +269,12 @@ step "16. UI e2e (Playwright: create -> rollout -> logs -> update -> rollback ->
 (cd "$REPO_ROOT/web" && E2E_BASE_URL="http://$BIND_ADDR" npx playwright test)
 ok "Playwright UI e2e passed"
 
+# The spec deletes BOTH the Deployment and the Service through the UI;
+# assert neither lingers (a common regression is deleting only the workload).
+kubectl -n default get deploy,svc ui-e2e-flow >/dev/null 2>&1 \
+  && fail "Playwright left a ui-e2e-flow Deployment or Service behind" \
+  || ok "Playwright cleaned up ui-e2e-flow (deploy + service)"
+
 step "17. console smoke (served by the platform binary)"
 curl -sf "http://$BIND_ADDR/" | grep -q '<div id="root">' || fail "console index not served"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://$BIND_ADDR/api/v1/kubernetes/does-not-exist")

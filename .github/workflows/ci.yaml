@@ -142,6 +142,49 @@ jobs:
           helm template deploy/helm/k3s-platform --set kubeWritesEnabled=true > /tmp/writer.yaml
           grep -Eq 'name: .*-writer$' /tmp/writer.yaml
           grep -Eq 'verbs: \[.*"(create|update|patch|delete)"' /tmp/writer.yaml
+      - name: Default NetworkPolicy denies ALL ingress
+        run: |
+          helm template deploy/helm/k3s-platform > /tmp/rendered.yaml
+          # With ingressFrom unset, the chart must render `ingress: []` (a
+          # NetworkPolicy whose ingress list is empty/omitted matches EVERY
+          # source — i.e. allows all — so a real deny-all needs the empty list).
+          python3 - <<'PY'
+          import yaml, sys
+          docs = list(yaml.safe_load_all(open('/tmp/rendered.yaml')))
+          nps = [d for d in docs if d and d.get('kind') == 'NetworkPolicy']
+          assert nps, 'NetworkPolicy must be rendered by default'
+          np = nps[0]
+          assert 'Ingress' in np['spec']['policyTypes'], 'Ingress policy missing'
+          assert np['spec'].get('ingress') == [], \
+              f'default NetworkPolicy must deny all ingress (ingress: []), got {np["spec"].get("ingress")!r}'
+          print('default NetworkPolicy denies all ingress: OK')
+          PY
+      - name: Configured ingressFrom opens the 8080 port rule
+        run: |
+          helm template deploy/helm/k3s-platform \
+            --set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.kubernetes.io/metadata.name=default' \
+            > /tmp/ingress.yaml
+          python3 - <<'PY'
+          import yaml
+          docs = list(yaml.safe_load_all(open('/tmp/ingress.yaml')))
+          np = next(d for d in docs if d and d.get('kind') == 'NetworkPolicy')
+          rules = np['spec']['ingress']
+          assert rules and any(p['port'] == 8080 for r in rules for p in r.get('ports', [])), \
+              'ingressFrom must produce a 8080 port rule'
+          assert any(r.get('from') for r in rules), 'ingressFrom must produce a from: list'
+          print('configured ingressFrom opens 8080 with sources: OK')
+          PY
+      - name: kubeWritesEnabled is a SINGLE switch (RBAC == env var)
+        run: |
+          # The writer RBAC and the KUBE_WRITES_ENABLED env var must move
+          # together — there is no separate config.kubeWritesEnabled to get
+          # out of sync.
+          helm template deploy/helm/k3s-platform > /tmp/ro.yaml
+          grep -q 'KUBE_WRITES_ENABLED: "false"' /tmp/ro.yaml
+          ! grep -Eq 'name: .*-writer$' /tmp/ro.yaml
+          helm template deploy/helm/k3s-platform --set kubeWritesEnabled=true > /tmp/rw.yaml
+          grep -q 'KUBE_WRITES_ENABLED: "true"' /tmp/rw.yaml
+          grep -Eq 'name: .*-writer$' /tmp/rw.yaml
       - name: Template renders required resources
         run: |
           for kind in Deployment Service ConfigMap PodDisruptionBudget NetworkPolicy ServiceAccount ClusterRole ClusterRoleBinding; do
