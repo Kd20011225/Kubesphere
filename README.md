@@ -1,12 +1,17 @@
-# K3s Platform（M0：平台核心基线）
+# K3s Platform（M1：单集群 Kubernetes 管理平台 MVP）
 
-一个以 KubeSphere 4.x「core + extensions」思路构建的 Kubernetes 管理平台的
-**核心基线**（M0）。当前包含：
+一个以 KubeSphere 4.x「core + extensions」思路构建的 Kubernetes 管理平台。
+当前包含：
 
-- **platform-core**：HTTP 骨架（路由、中间件栈、探针、metrics、OpenAPI、优雅停机）。
+- **platform-core**：HTTP 骨架（路由、中间件栈、探针、metrics、OpenAPI、优雅停机）
+  + **Kubernetes 访问通道**（in-cluster / kubeconfig 自动接入，watch 监控连通性）。
 - **platform-common**：统一错误 envelope、配置、分页契约、资源 metadata、幂等语义。
-- **reservation（extension）**：CPU 逻辑容量账本（幂等创建/释放、并发不超卖），
-  作为第一个平台 extension 存在，与平台核心模型完全隔离。
+- **kubernetes（extension，M1）**：单集群管理 API——节点、命名空间、工作负载、
+  网络、存储配置的列表/详情/CRUD，YAML server-side apply，Pod 日志与事件，
+  Secret 值守读取。写操作直达 API Server。
+- **reservation（extension）**：CPU 逻辑容量账本（幂等创建/释放、并发不超卖）。
+- **web/（M1）**：React + TypeScript + Vite + TanStack Query 控制台，由平台
+  二进制直接托管（`WEB_ROOT`）。
 
 > 数据所有权（详见 [docs/adr/0003](docs/adr/0003-data-ownership.md)）：
 > **Kubernetes API 是 Kubernetes 资源的唯一事实来源**；PostgreSQL 只保存用户、
@@ -15,25 +20,50 @@
 
 ## 技术栈
 
-Rust stable · Axum 0.8 · Tokio · SQLx 0.8（PostgreSQL）· tower-http ·
-metrics + metrics-exporter-prometheus · utoipa（OpenAPI）· tracing
+Rust stable · Axum 0.8 · Tokio · SQLx 0.8（PostgreSQL）· kube-rs 4 / k8s-openapi ·
+tower-http · metrics + metrics-exporter-prometheus · utoipa（OpenAPI）· tracing ·
+React 19 + TypeScript + Vite + TanStack Query
 
 ## 仓库结构
 
 ```
 crates/
 ├── platform-common/   # 错误 envelope / 配置 / 分页 / metadata / 幂等语义
-├── platform-core/     # HTTP 骨架：中间件、探针、metrics、OpenAPI 聚合、serve
+├── platform-core/     # HTTP 骨架 + Kubernetes 访问通道（kube_channel）+ 静态控制台托管
+├── kubernetes/        # extension：单集群管理 API（M1）
 ├── reservation/       # extension：领域 + handler/service/repository + migrations
 └── k3s-platform/      # 根 binary：组装 core + extensions（唯一知道扩展清单的地方）
+web/                   # 控制台（React + TS + Vite + TanStack Query）
 docs/adr/              # 架构决策记录（平台边界、core/extension、数据所有权…）
+docs/screenshots/m1/   # 控制台桌面/移动视口截图
 api/openapi.json       # 提交的 OpenAPI 规范（CI 校验与代码一致）
-deploy/helm/k3s-platform/  # Helm chart
-.github/workflows/     # CI：fmt/clippy/test/OpenAPI/audit/docker/helm/SBOM
+deploy/helm/k3s-platform/  # Helm chart（含 API Server 只读 RBAC）
+deploy/e2e/            # kind e2e 测试工作负载
+scripts/e2e-kind.sh    # 一条命令的 kind 端到端验证
+.github/workflows/     # CI：fmt/clippy/test/OpenAPI/audit/docker/helm/SBOM/frontend/e2e
 ```
 
-依赖方向：`platform-common ← platform-core ← reservation ← k3s-platform`，
-**core 不依赖任何 extension**（ADR 0002）。
+依赖方向：`platform-common ← platform-core ← kubernetes / reservation ← k3s-platform`，
+**core 不依赖任何 extension**（ADR 0002）；Kubernetes 对象是 API Server 的事实，
+平台不把它们复制进 PostgreSQL（ADR 0003）。
+
+## 一条命令的 kind 端到端环境（M1）
+
+前置：Docker、kind、kubectl、Rust、Node。
+
+```bash
+scripts/e2e-kind.sh
+```
+
+脚本会：创建（或复用）kind 集群 → 安装测试工作负载 → 启动本地 PostgreSQL
+（独立端口 54329，不与开发库冲突）→ 构建控制台与平台二进制 → 启动平台
+（API + 控制台同在 http://127.0.0.1:8080）→ 验证完整链路：创建
+Deployment+Service → 观察 rollout → 查 Pod/事件/日志 → 更新镜像 → 回滚 →
+删除 → Secret 守卫 → 409 乐观并发 → dry-run → kind 集成测试 → 控制台冒烟。
+`scripts/e2e-kind.sh --teardown` 会额外删除 kind 集群。
+
+网络受限环境下，`E2E_REGISTRY_MIRROR`（默认 docker.m.daocloud.io）为 kind
+节点配置 containerd mirror；`E2E_REGISTRY_MIRROR=""` 可关闭。
 
 ## 本地启动
 
@@ -67,9 +97,41 @@ cargo run             # 启动时自动执行 migrations，监听 :8080
 | `RATE_LIMIT_PER_SECOND` | `100` | 每源 IP 固定窗口限流（超限返回 429 `RATE_LIMITED`） |
 | `RATE_LIMIT_WINDOW_SECS` | `1` | 限流固定窗口长度（秒，最小 1） |
 | `CORS_ALLOWED_ORIGINS` | 空（禁用） | 逗号分隔 CORS 白名单 |
+| `WEB_ROOT` | 空（API-only） | 控制台静态目录（如 `web/dist`），设置后由平台二进制托管 UI |
+| `KUBECONFIG` | `~/.kube/config` | 开发环境集群接入（集群内自动使用 ServiceAccount） |
 | `RUST_LOG` / `LOG_FORMAT` | `info` / 文本 | 日志过滤 / `json` 结构化输出 |
 
-## API 一览
+## API 一览（M1：kubernetes extension）
+
+所有 Kubernetes 读写直达 API Server（ADR 0003）；Kubernetes `Status` 错误映射为
+稳定错误模型：400 `K8S_INVALID`、403 `K8S_FORBIDDEN`、404 `K8S_NOT_FOUND`、
+409 `K8S_CONFLICT`（含乐观并发）、429 `K8S_THROTTLED`、5xx/传输错误 502
+`K8S_UPSTREAM_ERROR`、无集群通道 503 `CLUSTER_DISCONNECTED`。
+列表统一支持 `namespace` / `label_selector` / `field_selector` / `limit` /
+`continue`（API Server 原生分页）；所有写接口支持 `?dry_run=All`；
+`PUT`（replace）必须携带 `metadata.resourceVersion`，过期即 409。
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /api/v1/kubernetes/cluster` | 连通状态（watch 监控）、版本、节点/命名空间计数 |
+| `GET /api/v1/kubernetes/nodes[/{name}]` | 节点列表/详情（容量、conditions、taints、labels、在节点上的 Pod） |
+| `GET/POST /api/v1/kubernetes/namespaces`，`GET/DELETE .../{name}` | 命名空间；详情含资源用量视图（实时聚合 Pod requests/limits 与 ResourceQuota） |
+| `GET/POST /api/v1/kubernetes/{deployments,statefulsets,daemonsets,jobs,cronjobs,services,ingresses,configmaps,persistentvolumeclaims}` + `GET/PUT/PATCH/DELETE .../{ns}/{name}` |  typed CRUD |
+| `GET/DELETE /api/v1/kubernetes/pods[/{ns}/{name}]` | Pod 列表/详情/删除 |
+| `GET /api/v1/kubernetes/pods/{ns}/{name}/log` | Pod 日志（container/tail_lines/previous/timestamps） |
+| `GET /api/v1/kubernetes/events` | 事件（`involved_object=` 快捷过滤） |
+| `POST /api/v1/kubernetes/apply` | 多文档 YAML server-side apply（幂等写路径，field manager `k3s-platform`） |
+| `PATCH /api/v1/kubernetes/deployments/{ns}/{name}/image` | 更新镜像（strategic-merge） |
+| `POST /api/v1/kubernetes/deployments/{ns}/{name}/rollback` | 回滚到上一 ReplicaSet 修订（等同 `kubectl rollout undo`） |
+| `GET /api/v1/kubernetes/secrets[/{ns}/{name}]` | **只返回 key 列表，永不回显 value** |
+| `POST /api/v1/kubernetes/secrets/{ns}/{name}/reveal` | 显式读取：`SelfSubjectAccessReview` 权限检查 + `platform_audit` 审计事件（拒绝同样留痕） |
+
+平台写操作的重试边界：仅幂等读（GET/list）在传输错误/429/5xx 时做有界
+指数退避重试（3 次）；写不重试——幂等写走 server-side apply。
+平台对 API Server 的连通性由 core 的 watcher 监控（resourceVersion 过期
+自动 relist、错误退避重连），状态即 `/kubernetes/cluster` 的 `connectivity`。
+
+## API 一览（平台约定与 reservation extension）
 
 平台约定：统一错误 envelope `{code, message, request_id?}`；时间一律
 RFC 3339 UTC；列表分页 `?page=&page_size=`；创建类接口幂等——**同幂等键 +
@@ -171,12 +233,20 @@ DNS/5432/443）。**默认 values 不渲染任何 Secret**；仅当显式传入
 `.github/workflows/ci.yaml`：fmt、严格 clippy、全量测试（PostgreSQL **服务容器**，
 不依赖开发者机器）、OpenAPI 规范 diff 校验、cargo-audit 漏洞扫描、
 镜像构建（并验证非 root）、helm lint/template（校验默认渲染无 Secret）、
-CycloneDX SBOM 产物。
+CycloneDX SBOM 产物、前端 typecheck + build、kind 端到端（16 步全链路）。
 
-## 已知限制（M0 之后）
+## 已知限制（M1 之后）
 
-- 平台数据表（用户/租户/审计/扩展元数据）M0 仅占位，未建表。
-- 认证鉴权未实现，方向已定（ADR 0005：OIDC + argon2 + jsonwebtoken，不自研）。
-- 集群的启用/禁用/健康/draining 暂无管理 API（测试中直接写库模拟）。
-- 限流为进程内固定窗口，多副本时不全局精确（后续可换 Redis 方案）。
+- **认证鉴权未实现**（ADR 0005 方向已定：OIDC + argon2 + jsonwebtoken）。
+  因此 Secret reveal 的 `SelfSubjectAccessReview` 目前评估的是**平台自身身份**；
+  用户认证落地后同一检查将带用户 impersonation，审计事件也会增加用户主体。
+- **单集群**：接入配置即 in-cluster / 当前 kubeconfig context，无多集群纳管。
+- 审计事件目前是结构化日志（`platform_audit` target），尚未落 PostgreSQL
+  审计索引（ADR 0001 预留）。
+- 资源用量视图聚合自 Pod spec requests/limits（真实数据），未接 metrics-server
+  的实际使用率。
+- 平台数据表（用户/租户/审计/扩展元数据）仍未建表。
+- 限流为进程内固定窗口，多副本时不全局精确。
 - legacy 未加前缀路由仅作迁移期兼容，后续大版本移除。
+- Helm 部署时平台对集群的写权限取决于绑定的 ClusterRole；默认 chart 提供
+  只读 + 必要写权限的 RBAC（见 `deploy/helm/k3s-platform/templates/rbac.yaml`）。
