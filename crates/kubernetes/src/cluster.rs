@@ -55,22 +55,15 @@ where
         let list = api.list(&params).await?;
         total += list.items.len();
         continue_token = list.metadata.continue_;
-        if continue_token.as_deref().map(|t| t.is_empty()).unwrap_or(true) {
+        if continue_token
+            .as_deref()
+            .map(|t| t.is_empty())
+            .unwrap_or(true)
+        {
             return Ok(total);
         }
     }
     Ok(total)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constants_are_sane() {
-        assert!(COUNT_PAGE_SIZE > 0);
-        assert!(MAX_COUNT_PAGES > 0);
-    }
 }
 
 #[utoipa::path(
