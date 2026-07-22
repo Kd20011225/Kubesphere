@@ -66,11 +66,12 @@ podDisruptionBudget:
 
 networkPolicy:
   enabled: true
-  # Extra ingress sources allowed to reach the API. Empty (default) = the
-  # NetworkPolicy still allows the 8080 port but matches NO source, i.e. it
-  # denies all cluster-internal ingress — the platform is reachable only via
-  # the chart's own Service through whatever Ingress/Gateway the operator
-  # places in front. Add explicit namespace/pod selectors to open it up.
+  # Ingress sources allowed to reach the API. Empty (default) = the chart
+  # renders `ingress: []`, which DENIES ALL cluster-internal ingress — the
+  # platform's Service is not reachable from any pod (including your own
+  # Ingress/Gateway controller) until you add explicit namespace/pod
+  # selectors here. Without this opt-in a write-enabled platform cannot be
+  # reached cluster-wide, which is the point.
   ingressFrom: []
   # Egress is always restricted to DNS, PostgreSQL (5432) and HTTPS (443).
 

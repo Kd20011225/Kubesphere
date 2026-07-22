@@ -36,8 +36,9 @@ pub struct ClusterStatus {
 /// absent (`ListMeta.remainingItemCount` is optional and clients must not
 /// depend on it) — summing the actual pages is the only way to report a
 /// number we can stand behind. Pages are capped at MAX_COUNT_PAGES so a
-/// pathological cluster cannot exhaust the request; nodes/namespaces never
-/// approach that.
+/// pathological cluster cannot exhaust the request; if the cap is hit while
+/// a continue token remains, the count is incomplete and we return an error
+/// rather than silently reporting a truncated value.
 const COUNT_PAGE_SIZE: u32 = 500;
 const MAX_COUNT_PAGES: usize = 2000;
 
@@ -63,7 +64,12 @@ where
             return Ok(total);
         }
     }
-    Ok(total)
+    // Cap exhausted with pages still remaining: the count is not exact. Fail
+    // loudly instead of returning a truncated number masquerading as exact.
+    Err(kube::Error::Service(Box::new(std::io::Error::other(format!(
+        "cluster object count exceeded {} pages ({} items seen); refusing to report a truncated count",
+        MAX_COUNT_PAGES, total
+    )))))
 }
 
 #[utoipa::path(

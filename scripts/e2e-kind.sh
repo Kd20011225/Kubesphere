@@ -269,11 +269,17 @@ step "16. UI e2e (Playwright: create -> rollout -> logs -> update -> rollback ->
 (cd "$REPO_ROOT/web" && E2E_BASE_URL="http://$BIND_ADDR" npx playwright test)
 ok "Playwright UI e2e passed"
 
-# The spec deletes BOTH the Deployment and the Service through the UI;
-# assert neither lingers (a common regression is deleting only the workload).
-kubectl -n default get deploy,svc ui-e2e-flow >/dev/null 2>&1 \
-  && fail "Playwright left a ui-e2e-flow Deployment or Service behind" \
-  || ok "Playwright cleaned up ui-e2e-flow (deploy + service)"
+# The spec deletes BOTH the Deployment and the Service through the UI. Assert
+# each is gone SEPARATELY: a combined `kubectl get deploy,svc` can return
+# nonzero for one NotFound while the other still exists, which the old
+# `&& fail || ok` would falsely report as success.
+if kubectl -n default get deploy ui-e2e-flow >/dev/null 2>&1; then
+  fail "Playwright left a ui-e2e-flow Deployment behind"
+fi
+if kubectl -n default get svc ui-e2e-flow >/dev/null 2>&1; then
+  fail "Playwright left a ui-e2e-flow Service behind"
+fi
+ok "Playwright cleaned up ui-e2e-flow (deploy + service)"
 
 step "17. console smoke (served by the platform binary)"
 curl -sf "http://$BIND_ADDR/" | grep -q '<div id="root">' || fail "console index not served"

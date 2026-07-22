@@ -100,7 +100,7 @@ cargo run             # 启动时自动执行 migrations，监听 :8080
 | `RATE_LIMIT_WINDOW_SECS` | `1` | 限流固定窗口长度（秒，最小 1） |
 | `CORS_ALLOWED_ORIGINS` | 空（禁用） | 逗号分隔 CORS 白名单 |
 | `WEB_ROOT` | 空（API-only） | 控制台静态目录（如 `web/dist`），设置后由平台二进制托管 UI |
-| `KUBE_WRITES_ENABLED` | `false`（**只读默认**） | 是否允许写操作（create/update/delete/apply/secret reveal）。无认证（ADR 0005）期间默认只读，写操作返回 403 `KUBE_WRITES_DISABLED`；仅在本地开发或认证+受限 ingress 之后显式开启。Helm chart 的 writer RBAC 同步该开关 |
+| `KUBE_WRITES_ENABLED` | `false`（**只读默认**） | 是否允许写操作（create/update/delete/apply/secret reveal）。无认证（ADR 0005）期间默认只读，写操作返回 403 `KUBE_WRITES_DISABLED`；仅在本地开发或认证+受限 ingress 之后显式开启。Helm chart 的单一 `kubeWritesEnabled` 开关同时驱动此环境变量与 writer RBAC |
 | `KUBECONFIG` | `~/.kube/config` | 开发环境集群接入（集群内自动使用 ServiceAccount） |
 | `RUST_LOG` / `LOG_FORMAT` | `info` / 文本 | 日志过滤 / `json` 结构化输出 |
 
@@ -114,7 +114,8 @@ cargo run             # 启动时自动执行 migrations，监听 :8080
 > **只读默认**：无认证期间（ADR 0005），`KUBE_WRITES_ENABLED` 默认关闭，所有写
 > 方法（POST/PUT/PATCH/DELETE、apply、secret reveal）返回 403
 > `KUBE_WRITES_DISABLED`，Helm chart 默认也只绑定只读 ClusterRole。开启写操作
-> 必须显式设置 `KUBE_WRITES_ENABLED=true`（并同步 `kubeWritesEnabled`）。
+> 必须显式设置 `kubeWritesEnabled=true`（Helm chart 的单一开关，同时驱动
+> writer RBAC 与 `KUBE_WRITES_ENABLED` 环境变量，二者不会漂移）。
 
 列表统一支持 `namespace` / `label_selector` / `field_selector` / `limit` /
 `continue`（API Server 原生分页）；所有写接口支持 `?dry_run=All`；
