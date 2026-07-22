@@ -66,10 +66,12 @@ where
     }
     // Cap exhausted with pages still remaining: the count is not exact. Fail
     // loudly instead of returning a truncated number masquerading as exact.
-    Err(kube::Error::Service(Box::new(std::io::Error::other(format!(
-        "cluster object count exceeded {} pages ({} items seen); refusing to report a truncated count",
-        MAX_COUNT_PAGES, total
-    )))))
+    Err(kube::Error::Service(Box::new(std::io::Error::other(
+        format!(
+            "cluster object count exceeded {} pages ({} items seen); refusing to report a truncated count",
+            MAX_COUNT_PAGES, total
+        ),
+    ))))
 }
 
 #[utoipa::path(
