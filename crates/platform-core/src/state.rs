@@ -1,7 +1,12 @@
 //! Shared core state. The pool is internally synchronized and cheap to
 //! clone, so no `Mutex` around state is ever needed.
 
+use std::sync::Arc;
+
 use metrics_exporter_prometheus::PrometheusHandle;
+use platform_common::auth::{
+    AuthzDecider, DenyAllProvider, IdentityProvider, NoopSessionStore, SessionStore,
+};
 use sqlx::PgPool;
 
 use crate::kube_channel::KubeChannel;
@@ -16,6 +21,17 @@ pub struct CoreState {
     /// Whether Kubernetes write operations are allowed (default: false —
     /// read-only until end-user authentication lands, ADR 0005).
     pub kube_writes_enabled: bool,
+    /// Identity provider (OIDC / break-glass). Defaults to DenyAllProvider so
+    /// core-only builds/tests run without a DB-backed identity crate.
+    pub identity: Arc<dyn IdentityProvider>,
+    /// Session revocation store. Defaults to NoopSessionStore.
+    pub session: Arc<dyn SessionStore>,
+    /// Platform-side RBAC decider. Defaults to DenyAllProvider.
+    pub authz: Arc<dyn AuthzDecider>,
+    /// When false (default during the M2 rollout), authentication is not yet
+    /// enforced — the auth middleware inserts an anonymous-ish principal only
+    /// when a token is present. Flipped to true once all routes are protected.
+    pub auth_required: bool,
 }
 
 impl CoreState {
@@ -25,6 +41,10 @@ impl CoreState {
             metrics,
             kube: KubeChannel::disabled("not configured"),
             kube_writes_enabled: false,
+            identity: Arc::new(DenyAllProvider),
+            session: Arc::new(NoopSessionStore),
+            authz: Arc::new(DenyAllProvider),
+            auth_required: false,
         }
     }
 
@@ -35,6 +55,26 @@ impl CoreState {
 
     pub fn with_kube_writes(mut self, enabled: bool) -> Self {
         self.kube_writes_enabled = enabled;
+        self
+    }
+
+    pub fn with_identity(mut self, identity: Arc<dyn IdentityProvider>) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    pub fn with_session(mut self, session: Arc<dyn SessionStore>) -> Self {
+        self.session = session;
+        self
+    }
+
+    pub fn with_authz(mut self, authz: Arc<dyn AuthzDecider>) -> Self {
+        self.authz = authz;
+        self
+    }
+
+    pub fn with_auth_required(mut self, required: bool) -> Self {
+        self.auth_required = required;
         self
     }
 }

@@ -84,8 +84,8 @@ pub fn build_router(
         legacy = legacy.merge(ext);
     }
 
-    let api_v1 = secure(api_v1, mw);
-    let legacy = secure(legacy, mw).layer(SetResponseHeaderLayer::if_not_present(
+    let api_v1 = secure(api_v1, mw, state.clone());
+    let legacy = secure(legacy, mw, state.clone()).layer(SetResponseHeaderLayer::if_not_present(
         HeaderName::from_static("deprecation"),
         HeaderValue::from_static("true"),
     ));
@@ -130,9 +130,11 @@ pub fn build_router(
 }
 
 /// Security middleware applied to every business API route (versioned and
-/// legacy alike). Request order (outermost last): CORS -> rate limit ->
-/// body limit -> timeout -> handler.
-fn secure(router: Router<CoreState>, mw: &MiddlewareConfig) -> Router<CoreState> {
+/// legacy alike). Request order (outermost last): CORS -> rate limit -> auth
+/// -> body limit -> timeout -> handler. Auth runs after rate-limit (cheap
+/// rejection of floods before token work) and before body-limit (reject bad
+/// tokens before reading a body).
+fn secure(router: Router<CoreState>, mw: &MiddlewareConfig, state: CoreState) -> Router<CoreState> {
     let limiter = RateLimiter::new(mw.rate_limit_per_second, mw.rate_limit_window);
     let router = router
         .layer(axum::middleware::from_fn_with_state(
@@ -140,6 +142,10 @@ fn secure(router: Router<CoreState>, mw: &MiddlewareConfig) -> Router<CoreState>
             middleware::timeout,
         ))
         .layer(RequestBodyLimitLayer::new(mw.body_limit_bytes))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            middleware::auth,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             limiter,
             middleware::rate_limit,

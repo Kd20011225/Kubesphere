@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/identity",
     "crates/k3s-platform",
     "crates/kubernetes",
     "crates/platform-common",
@@ -26,7 +27,7 @@ sqlx = { version = "0.8", default-features = false, features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 tracing = "0.1"
@@ -55,6 +56,9 @@ base64 = "0.22"
 jsonwebtoken = "9"
 argon2 = "0.5"
 async-trait = "0.1"
+openidconnect = "4"
+url = "2"
+sha2 = "0.10"
 
 # Smaller, harder release binaries (used by the Docker image).
 [profile.release]

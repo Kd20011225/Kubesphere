@@ -1,0 +1,37 @@
+[package]
+name = "identity"
+version.workspace = true
+edition.workspace = true
+
+# M2 platform crate (ADR 0001: platform owns identity). PostgreSQL-backed
+# implementation of the IdentityProvider / SessionStore / AuthzDecider traits
+# declared in platform-common. Follows the reservation extension template:
+# migrations + domain/repository/service/handler + openapi.
+
+[dependencies]
+platform-common = { path = "../platform-common" }
+platform-core = { path = "../platform-core" }
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+jsonwebtoken.workspace = true
+argon2.workspace = true
+base64.workspace = true
+openidconnect.workspace = true
+url.workspace = true
+sha2.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+[dev-dependencies]
+tower.workspace = true
+http-body-util = "0.1"
+rsa = "0.9"
+rand = "0.8"
