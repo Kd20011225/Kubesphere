@@ -51,6 +51,11 @@ serde_yaml_ng = "0.10"
 futures = "0.3"
 base64 = "0.22"
 
+# M2: identity & security (ADR 0005 — reuse mature crates, never hand-roll crypto).
+jsonwebtoken = "9"
+argon2 = "0.5"
+async-trait = "0.1"
+
 # Smaller, harder release binaries (used by the Docker image).
 [profile.release]
 lto = "thin"
