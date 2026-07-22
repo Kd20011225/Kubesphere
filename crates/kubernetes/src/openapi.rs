@@ -17,10 +17,16 @@ use utoipa::OpenApi;
         crate::namespaces::delete_namespace,
         crate::secrets::list_secrets,
         crate::secrets::get_secret,
+        crate::secrets::create_secret,
+        crate::secrets::replace_secret,
+        crate::secrets::patch_secret,
+        crate::secrets::delete_secret,
         crate::secrets::reveal_secret,
         crate::events::list_events,
         crate::logs::pod_log,
         crate::apply::apply_yaml,
+        crate::workloads::update_deployment_image,
+        crate::workloads::rollback_deployment,
     ),
     components(schemas(
         crate::cluster::ClusterStatus,
@@ -31,7 +37,19 @@ use utoipa::OpenApi;
         crate::secrets::SecretSummary,
         crate::secrets::RevealRequest,
         crate::apply::ApplyResult,
+        crate::workloads::ImageUpdate,
         crate::list::ListEnvelope<serde_json::Value>,
     ))
 )]
 pub struct KubernetesApiDoc;
+
+/// The full extension document: hand-written handlers plus one generated
+/// fragment per typed resource (`resources.rs`). `tests/openapi_coverage.rs`
+/// proves this document covers every served route — and nothing more.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    let mut doc = KubernetesApiDoc::openapi();
+    for fragment in crate::resources::resources_openapi() {
+        doc.merge(fragment);
+    }
+    doc
+}

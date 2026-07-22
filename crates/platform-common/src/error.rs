@@ -69,6 +69,14 @@ pub enum AppError {
     #[error("kubernetes API server error: {0}")]
     KubeUpstream(String),
 
+    /// This platform instance runs with cluster writes disabled
+    /// (`KUBE_WRITES_ENABLED` unset/false) — the safe default while there is
+    /// no end-user authentication (ADR 0005).
+    #[error(
+        "kubernetes write operations are disabled on this platform instance (set KUBE_WRITES_ENABLED=true to allow them)"
+    )]
+    KubeWritesDisabled,
+
     #[error("request body too large")]
     PayloadTooLarge,
 
@@ -95,6 +103,7 @@ impl AppError {
             Self::KubeConflict(_) => StatusCode::CONFLICT,
             Self::KubeInvalid(_) => StatusCode::BAD_REQUEST,
             Self::KubeUpstream(_) => StatusCode::BAD_GATEWAY,
+            Self::KubeWritesDisabled => StatusCode::FORBIDDEN,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -118,6 +127,7 @@ impl AppError {
             Self::KubeInvalid(_) => "K8S_INVALID",
             Self::KubeThrottled(_) => "K8S_THROTTLED",
             Self::KubeUpstream(_) => "K8S_UPSTREAM_ERROR",
+            Self::KubeWritesDisabled => "KUBE_WRITES_DISABLED",
             Self::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
             Self::Timeout => "TIMEOUT",
             Self::Internal(_) => "INTERNAL_ERROR",
@@ -130,6 +140,23 @@ impl AppError {
             | Self::InsufficientResource { request_id }
             | Self::IdempotencyConflict { request_id } => Some(request_id.clone()),
             _ => None,
+        }
+    }
+
+    /// Prepend context (e.g. which YAML document failed) to the message while
+    /// preserving the variant — status code and error code stay stable.
+    pub fn annotate(self, context: &str) -> Self {
+        let wrap = |msg: String| format!("{context}: {msg}");
+        match self {
+            Self::Validation(m) => Self::Validation(wrap(m)),
+            Self::ClusterDisconnected(m) => Self::ClusterDisconnected(wrap(m)),
+            Self::KubeForbidden(m) => Self::KubeForbidden(wrap(m)),
+            Self::KubeNotFound(m) => Self::KubeNotFound(wrap(m)),
+            Self::KubeConflict(m) => Self::KubeConflict(wrap(m)),
+            Self::KubeInvalid(m) => Self::KubeInvalid(wrap(m)),
+            Self::KubeThrottled(m) => Self::KubeThrottled(wrap(m)),
+            Self::KubeUpstream(m) => Self::KubeUpstream(wrap(m)),
+            other => other,
         }
     }
 }

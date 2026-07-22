@@ -39,14 +39,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let openapi = build_openapi(vec![
         reservation::openapi::ReservationApiDoc::openapi(),
-        kubernetes::openapi::KubernetesApiDoc::openapi(),
+        kubernetes::openapi::openapi(),
     ]);
 
-    let state = CoreState::new(pool.clone(), metrics_handle).with_kube(kube);
+    let state = CoreState::new(pool.clone(), metrics_handle)
+        .with_kube(kube)
+        .with_kube_writes(config.kube_writes_enabled);
+    if config.kube_writes_enabled {
+        info!("kubernetes writes ENABLED (KUBE_WRITES_ENABLED=true)");
+    } else {
+        info!("kubernetes writes disabled (read-only mode; set KUBE_WRITES_ENABLED=true to allow)");
+    }
     let app = platform_core::build_router(
         state,
         &MiddlewareConfig::from(&config),
-        vec![reservation::routes(pool.clone()), kubernetes::routes()],
+        vec![
+            reservation::routes(pool.clone()),
+            kubernetes::routes(config.kube_writes_enabled),
+        ],
         openapi,
     );
 

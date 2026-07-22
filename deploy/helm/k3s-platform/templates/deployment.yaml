@@ -91,6 +91,11 @@ spec:
                 configMapKeyRef:
                   name: {{ include "k3s-platform.fullname" . }}
                   key: LOG_FORMAT
+            - name: KUBE_WRITES_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "k3s-platform.fullname" . }}
+                  key: KUBE_WRITES_ENABLED
           readinessProbe:
             httpGet:
               path: {{ .Values.readinessProbe.path }}

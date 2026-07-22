@@ -57,9 +57,11 @@ scripts/e2e-kind.sh
 
 脚本会：创建（或复用）kind 集群 → 安装测试工作负载 → 启动本地 PostgreSQL
 （独立端口 54329，不与开发库冲突）→ 构建控制台与平台二进制 → 启动平台
-（API + 控制台同在 http://127.0.0.1:8080）→ 验证完整链路：创建
-Deployment+Service → 观察 rollout → 查 Pod/事件/日志 → 更新镜像 → 回滚 →
-删除 → Secret 守卫 → 409 乐观并发 → dry-run → kind 集成测试 → 控制台冒烟。
+（API + 控制台同在 http://127.0.0.1:8080，e2e 期间显式 `KUBE_WRITES_ENABLED=true`）
+→ 验证完整链路：curl 创建 Deployment+Service → rollout → Pod/事件/日志 →
+更新镜像 → 回滚 → 删除 → Secret 守卫 → 409 乐观并发 → dry-run →
+kind 集成测试 → **Playwright 真实 UI 全流程**（创建/rollout/日志/更新/回滚/删除）
+→ 控制台冒烟 → **只读默认回归**（无 `KUBE_WRITES_ENABLED` 的实例对所有写返回 403）。
 `scripts/e2e-kind.sh --teardown` 会额外删除 kind 集群。
 
 网络受限环境下，`E2E_REGISTRY_MIRROR`（默认 docker.m.daocloud.io）为 kind
@@ -98,6 +100,7 @@ cargo run             # 启动时自动执行 migrations，监听 :8080
 | `RATE_LIMIT_WINDOW_SECS` | `1` | 限流固定窗口长度（秒，最小 1） |
 | `CORS_ALLOWED_ORIGINS` | 空（禁用） | 逗号分隔 CORS 白名单 |
 | `WEB_ROOT` | 空（API-only） | 控制台静态目录（如 `web/dist`），设置后由平台二进制托管 UI |
+| `KUBE_WRITES_ENABLED` | `false`（**只读默认**） | 是否允许写操作（create/update/delete/apply/secret reveal）。无认证（ADR 0005）期间默认只读，写操作返回 403 `KUBE_WRITES_DISABLED`；仅在本地开发或认证+受限 ingress 之后显式开启。Helm chart 的单一 `kubeWritesEnabled` 开关同时驱动此环境变量与 writer RBAC |
 | `KUBECONFIG` | `~/.kube/config` | 开发环境集群接入（集群内自动使用 ServiceAccount） |
 | `RUST_LOG` / `LOG_FORMAT` | `info` / 文本 | 日志过滤 / `json` 结构化输出 |
 
@@ -107,9 +110,25 @@ cargo run             # 启动时自动执行 migrations，监听 :8080
 稳定错误模型：400 `K8S_INVALID`、403 `K8S_FORBIDDEN`、404 `K8S_NOT_FOUND`、
 409 `K8S_CONFLICT`（含乐观并发）、429 `K8S_THROTTLED`、5xx/传输错误 502
 `K8S_UPSTREAM_ERROR`、无集群通道 503 `CLUSTER_DISCONNECTED`。
+
+> **只读默认**：无认证期间（ADR 0005），`KUBE_WRITES_ENABLED` 默认关闭，所有写
+> 方法（POST/PUT/PATCH/DELETE、apply、secret reveal）返回 403
+> `KUBE_WRITES_DISABLED`，Helm chart 默认也只绑定只读 ClusterRole。开启写操作
+> 必须显式设置 `kubeWritesEnabled=true`（Helm chart 的单一开关，同时驱动
+> writer RBAC 与 `KUBE_WRITES_ENABLED` 环境变量，二者不会漂移）。
+
 列表统一支持 `namespace` / `label_selector` / `field_selector` / `limit` /
 `continue`（API Server 原生分页）；所有写接口支持 `?dry_run=All`；
-`PUT`（replace）必须携带 `metadata.resourceVersion`，过期即 409。
+`PUT`（replace）必须携带 `metadata.resourceVersion`，过期即 409。OpenAPI 规范
+覆盖全部 37 条路径，并由 CI 中的 **路由 ↔ 规范双向覆盖测试**
+（`crates/kubernetes/tests/openapi_coverage.rs`）守护——每条真实路由都有文档，
+文档里的每条路径都真实存在。
+
+`/apply` 多文档语义：先严格解析全部文档（任一畸形 → 整请求 400，绝不部分落盘），
+再对全部文档做一次 `dry_run=All` 校验（任一不合法 → 整请求失败、零落盘），
+最后才按序真实 apply（此阶段非事务：中途失败会明确指出第几个文档失败、并提示
+前面可能已落盘）。Secret 写路径（POST/PUT/PATCH/DELETE）只回 metadata-only
+`SecretSummary`，**唯一读取 value 的路径是审计过的 `/reveal`**。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -194,9 +213,9 @@ helm install k3s deploy/helm/k3s-platform \
 
 chart 包含：Deployment（非 root、只读根文件系统、drop ALL capabilities、
 resources requests/limits、readiness/liveness 探针）、Service、ConfigMap、
-ServiceAccount、PodDisruptionBudget、NetworkPolicy（egress 限制为
-DNS/5432/443）。**默认 values 不渲染任何 Secret**；仅当显式传入
-`secret.databaseUrl` 时才由 chart 渲染（模式选择见 values.yaml 注释）。
+ServiceAccount、PodDisruptionBudget、NetworkPolicy（默认拒绝全部 ingress、
+egress 限制为 DNS/5432/443）。**默认 values 不渲染任何 Secret**，且只绑定
+**只读 ClusterRole**（`kubeWritesEnabled=true` 才追加 writer 角色 + 绑定）。
 
 ## 并发安全方案（reservation extension）
 
@@ -231,15 +250,21 @@ DNS/5432/443）。**默认 values 不渲染任何 Secret**；仅当显式传入
 ## CI
 
 `.github/workflows/ci.yaml`：fmt、严格 clippy、全量测试（PostgreSQL **服务容器**，
-不依赖开发者机器）、OpenAPI 规范 diff 校验、cargo-audit 漏洞扫描、
-镜像构建（并验证非 root）、helm lint/template（校验默认渲染无 Secret）、
-CycloneDX SBOM 产物、前端 typecheck + build、kind 端到端（16 步全链路）。
+不依赖开发者机器）、OpenAPI 规范 diff 校验、**路由↔规范双向覆盖测试**、
+cargo-audit 漏洞扫描、镜像构建（验证非 root）+ **Trivy 镜像扫描**（HIGH/CRITICAL）、
+helm lint/template（校验默认渲染无 Secret、**默认只读 RBAC 无写动词**、
+`kubeWritesEnabled=true` 才出 writer 角色）、CycloneDX Rust SBOM、
+前端 typecheck + build + **npm audit** + **前端 CycloneDX SBOM**、
+kind 端到端（curl 全链路 + **Playwright 真实 UI 全流程** + 只读默认回归 18 步）。
 
 ## 已知限制（M1 之后）
 
 - **认证鉴权未实现**（ADR 0005 方向已定：OIDC + argon2 + jsonwebtoken）。
-  因此 Secret reveal 的 `SelfSubjectAccessReview` 目前评估的是**平台自身身份**；
-  用户认证落地后同一检查将带用户 impersonation，审计事件也会增加用户主体。
+  - 因此平台**默认以只读模式运行**（`KUBE_WRITES_ENABLED=false`）：所有写操作
+    返回 403 `KUBE_WRITES_DISABLED`，Helm chart 默认也只绑定只读 ClusterRole；
+    开启写操作需显式配置（生产应叠加认证 + 受限 ingress）。
+  - Secret reveal 的 `SelfSubjectAccessReview` 目前评估的是**平台自身身份**；
+    用户认证落地后同一检查将带用户 impersonation，审计事件也会增加用户主体。
 - **单集群**：接入配置即 in-cluster / 当前 kubeconfig context，无多集群纳管。
 - 审计事件目前是结构化日志（`platform_audit` target），尚未落 PostgreSQL
   审计索引（ADR 0001 预留）。
@@ -247,6 +272,6 @@ CycloneDX SBOM 产物、前端 typecheck + build、kind 端到端（16 步全链
   的实际使用率。
 - 平台数据表（用户/租户/审计/扩展元数据）仍未建表。
 - 限流为进程内固定窗口，多副本时不全局精确。
+- `/apply` 真实 apply 阶段非事务（中途失败会明确报第几个文档失败、提示前面
+  可能已落盘）；若需强一致，应按文档逐个调用。
 - legacy 未加前缀路由仅作迁移期兼容，后续大版本移除。
-- Helm 部署时平台对集群的写权限取决于绑定的 ClusterRole；默认 chart 提供
-  只读 + 必要写权限的 RBAC（见 `deploy/helm/k3s-platform/templates/rbac.yaml`）。

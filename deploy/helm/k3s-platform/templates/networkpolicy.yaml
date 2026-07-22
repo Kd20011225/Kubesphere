@@ -12,14 +12,20 @@ spec:
   policyTypes:
     - Ingress
     - Egress
+  # DENY ALL ingress by default. A NetworkPolicy with policyTypes:[Ingress]
+  # and an empty/omitted `from` matches EVERY source — so to actually deny
+  # all we render `ingress: []`. Operators opt in to specific sources via
+  # networkPolicy.ingressFrom; only then does the 8080 rule appear.
+  {{- if .Values.networkPolicy.ingressFrom }}
   ingress:
     - ports:
         - protocol: TCP
           port: 8080
-      {{- if .Values.networkPolicy.ingressFrom }}
       from:
         {{- toYaml .Values.networkPolicy.ingressFrom | nindent 8 }}
-      {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
   egress:
     # DNS resolution.
     - ports:
@@ -31,7 +37,8 @@ spec:
     - ports:
         - protocol: TCP
           port: 5432
-    # HTTPS: Kubernetes API access (later milestones) and outbound webhooks.
+    # HTTPS: Kubernetes API access (in-cluster ServiceAccount talks to the
+    # in-cluster apiserver over 443) and outbound webhooks.
     - ports:
         - protocol: TCP
           port: 443

@@ -2,6 +2,15 @@
 
 replicaCount: 2
 
+# Kubernetes write operations (create/update/delete/apply/secret reveal).
+# DEFAULTS TO FALSE: while the platform has no end-user authentication
+# (ADR 0005), the served API is read-only — every mutating method returns
+# 403 KUBE_WRITES_DISABLED. Set to true only behind a restricted ingress and
+# (M2+) an authenticated frontend. This SINGLE flag controls BOTH the chart's
+# writer RBAC binding AND the KUBE_WRITES_ENABLED env var the platform
+# binary reads — there is no separate switch to get out of sync.
+kubeWritesEnabled: false
+
 image:
   repository: k3s-platform
   # Defaults to .Chart.AppVersion when empty.
@@ -57,8 +66,12 @@ podDisruptionBudget:
 
 networkPolicy:
   enabled: true
-  # Extra ingress sources allowed to reach the API. Empty = allow all sources
-  # (the API is meant to be reachable cluster-wide); restrict in production.
+  # Ingress sources allowed to reach the API. Empty (default) = the chart
+  # renders `ingress: []`, which DENIES ALL cluster-internal ingress — the
+  # platform's Service is not reachable from any pod (including your own
+  # Ingress/Gateway controller) until you add explicit namespace/pod
+  # selectors here. Without this opt-in a write-enabled platform cannot be
+  # reached cluster-wide, which is the point.
   ingressFrom: []
   # Egress is always restricted to DNS, PostgreSQL (5432) and HTTPS (443).
 

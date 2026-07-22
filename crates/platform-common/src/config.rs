@@ -27,6 +27,11 @@ pub struct Config {
     /// Optional directory of the built web console (`web/dist`). Unset =
     /// API-only mode; no static content is served.
     pub web_root: Option<String>,
+    /// Allow Kubernetes write operations (create/update/delete/apply/secret
+    /// reveal). Defaults to `false`: while the platform has no end-user
+    /// authentication (ADR 0005), an unauthenticated write proxy with a
+    /// cluster-write identity must be an explicit, deliberate choice.
+    pub kube_writes_enabled: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +81,7 @@ impl Config {
         let rate_limit_per_second = parse_env("RATE_LIMIT_PER_SECOND", 100u32)?;
         let rate_limit_window_secs = parse_env("RATE_LIMIT_WINDOW_SECS", 1u64)?;
         let web_root = env::var("WEB_ROOT").ok().filter(|v| !v.is_empty());
+        let kube_writes_enabled = parse_env("KUBE_WRITES_ENABLED", false)?;
 
         let cors_allowed_origins =
             parse_cors_origins(&env::var("CORS_ALLOWED_ORIGINS").unwrap_or_default());
@@ -90,6 +96,7 @@ impl Config {
             rate_limit_per_second,
             rate_limit_window_secs,
             web_root,
+            kube_writes_enabled,
         })
     }
 }

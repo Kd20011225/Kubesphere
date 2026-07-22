@@ -8,6 +8,11 @@
 //! core-owned watch status cache, which only tracks connectivity, never object
 //! copies) and every write goes straight to the API server. Nothing here
 //! touches PostgreSQL.
+//!
+//! Write gate: while the platform has no end-user authentication (ADR 0005),
+//! all mutating methods (POST/PUT/PATCH/DELETE — including YAML apply and
+//! secret reveal) are rejected with 403 KUBE_WRITES_DISABLED unless the
+//! operator explicitly sets `KUBE_WRITES_ENABLED=true`.
 
 pub mod apply;
 pub mod cluster;
@@ -16,91 +21,151 @@ pub mod events;
 pub mod list;
 pub mod logs;
 pub mod namespaces;
-pub mod network;
 pub mod nodes;
 pub mod openapi;
 pub mod quantity;
+pub mod resources;
 pub mod retry;
 pub mod secrets;
-pub mod storage;
 pub mod workloads;
 
 use axum::{
     Router,
-    routing::{get, patch, post},
+    extract::Request,
+    http::Method,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, patch, post, put},
 };
+use platform_common::error::AppError;
 use platform_core::CoreState;
 
-/// All routes of the extension; mounted under `/api/v1` by the core.
-pub fn routes() -> Router<CoreState> {
-    Router::new()
-        .route("/kubernetes/cluster", get(cluster::cluster_status))
-        .route("/kubernetes/nodes", get(nodes::list_nodes))
-        .route("/kubernetes/nodes/{name}", get(nodes::get_node))
-        .route(
-            "/kubernetes/namespaces",
-            get(namespaces::list_namespaces).post(namespaces::create_namespace),
-        )
-        .route(
-            "/kubernetes/namespaces/{name}",
-            get(namespaces::get_namespace).delete(namespaces::delete_namespace),
-        )
-        .route("/kubernetes/events", get(events::list_events))
-        .route(
-            "/kubernetes/pods",
-            get(workloads::list_resources::<k8s_openapi::api::core::v1::Pod>),
-        )
-        .route(
-            "/kubernetes/pods/{ns}/{name}",
-            get(workloads::get_resource::<k8s_openapi::api::core::v1::Pod>)
-                .delete(workloads::delete_resource::<k8s_openapi::api::core::v1::Pod>),
-        )
-        .route("/kubernetes/pods/{ns}/{name}/log", get(logs::pod_log))
-        .route("/kubernetes/apply", post(apply::apply_yaml))
-        .merge(workload_routes())
-        .merge(network::routes())
-        .merge(storage::routes())
-        .merge(secrets::routes())
+use crate::resources::RouteSpec;
+
+/// Rejects mutating methods when this instance runs read-only (the default).
+async fn writes_guard(
+    axum::extract::State(writes_enabled): axum::extract::State<bool>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let is_read = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !writes_enabled && !is_read {
+        return AppError::KubeWritesDisabled.into_response();
+    }
+    next.run(req).await
 }
 
-/// Typed CRUD for the workload controllers. `pods` are read/delete only and
-/// live on the parent router (logs hang off them).
-fn workload_routes() -> Router<CoreState> {
-    macro_rules! crud {
-        ($router:expr, $path:literal, $ty:ty) => {
-            $router
-                .route(
-                    $path,
-                    get(workloads::list_resources::<$ty>).post(workloads::create_resource::<$ty>),
-                )
-                .route(
-                    concat!($path, "/{ns}/{name}"),
-                    get(workloads::get_resource::<$ty>)
-                        .put(workloads::replace_resource::<$ty>)
-                        .patch(workloads::patch_resource::<$ty>)
-                        .delete(workloads::delete_resource::<$ty>),
-                )
-        };
-    }
-
-    use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
-    use k8s_openapi::api::batch::v1::{CronJob, Job};
-
-    let router = Router::new();
-    let router = crud!(router, "/kubernetes/deployments", Deployment);
-    let router = crud!(router, "/kubernetes/statefulsets", StatefulSet);
-    let router = crud!(router, "/kubernetes/daemonsets", DaemonSet);
-    let router = crud!(router, "/kubernetes/jobs", Job);
-    let router = crud!(router, "/kubernetes/cronjobs", CronJob);
-
-    // Deployment-specific actions used by the console rollout flow.
-    router
-        .route(
+/// Every route this extension serves: the special-purpose endpoints plus the
+/// typed-resource table (`resources.rs`). This is the single source of truth
+/// for BOTH axum registration and the OpenAPI coverage test.
+pub fn route_table() -> Vec<RouteSpec> {
+    let mut t: Vec<RouteSpec> = vec![
+        ("/kubernetes/cluster", "GET", get(cluster::cluster_status)),
+        ("/kubernetes/nodes", "GET", get(nodes::list_nodes)),
+        ("/kubernetes/nodes/{name}", "GET", get(nodes::get_node)),
+        (
+            "/kubernetes/namespaces",
+            "GET",
+            get(namespaces::list_namespaces),
+        ),
+        (
+            "/kubernetes/namespaces",
+            "POST",
+            post(namespaces::create_namespace),
+        ),
+        (
+            "/kubernetes/namespaces/{name}",
+            "GET",
+            get(namespaces::get_namespace),
+        ),
+        (
+            "/kubernetes/namespaces/{name}",
+            "DELETE",
+            delete(namespaces::delete_namespace),
+        ),
+        ("/kubernetes/events", "GET", get(events::list_events)),
+        (
+            "/kubernetes/pods/{ns}/{name}/log",
+            "GET",
+            get(logs::pod_log),
+        ),
+        ("/kubernetes/apply", "POST", post(apply::apply_yaml)),
+        (
             "/kubernetes/deployments/{ns}/{name}/image",
+            "PATCH",
             patch(workloads::update_deployment_image),
-        )
-        .route(
+        ),
+        (
             "/kubernetes/deployments/{ns}/{name}/rollback",
+            "POST",
             post(workloads::rollback_deployment),
-        )
+        ),
+        // Secrets: guarded handlers — every response is metadata-only; the
+        // only value-reading path is the audited reveal endpoint.
+        ("/kubernetes/secrets", "GET", get(secrets::list_secrets)),
+        ("/kubernetes/secrets", "POST", post(secrets::create_secret)),
+        (
+            "/kubernetes/secrets/{ns}/{name}",
+            "GET",
+            get(secrets::get_secret),
+        ),
+        (
+            "/kubernetes/secrets/{ns}/{name}",
+            "PUT",
+            put(secrets::replace_secret),
+        ),
+        (
+            "/kubernetes/secrets/{ns}/{name}",
+            "PATCH",
+            patch(secrets::patch_secret),
+        ),
+        (
+            "/kubernetes/secrets/{ns}/{name}",
+            "DELETE",
+            delete(secrets::delete_secret),
+        ),
+        (
+            "/kubernetes/secrets/{ns}/{name}/reveal",
+            "POST",
+            post(secrets::reveal_secret),
+        ),
+    ];
+    t.extend(resources::resource_routes());
+    t
+}
+
+/// (path, method) pairs of every served route — consumed by
+/// `tests/openapi_coverage.rs` to prove the OpenAPI document covers the real
+/// API surface in both directions.
+pub fn route_manifest() -> Vec<(&'static str, &'static str)> {
+    route_table()
+        .into_iter()
+        .map(|(path, method, _)| (path, method))
+        .collect()
+}
+
+/// All routes of the extension; mounted under `/api/v1` by the core.
+/// `kube_writes_enabled` gates every mutating method (see module docs); it
+/// mirrors `CoreState::kube_writes_enabled` (both come from the same config).
+pub fn routes(kube_writes_enabled: bool) -> Router<CoreState> {
+    // Fold per-method entries into one MethodRouter per path.
+    let mut merged: Vec<(&'static str, axum::routing::MethodRouter<CoreState>)> = Vec::new();
+    for (path, _method, method_router) in route_table() {
+        match merged.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, existing)) => {
+                let combined = std::mem::replace(existing, axum::routing::MethodRouter::new())
+                    .merge(method_router);
+                *existing = combined;
+            }
+            None => merged.push((path, method_router)),
+        }
+    }
+    let mut router = Router::new();
+    for (path, method_router) in merged {
+        router = router.route(path, method_router);
+    }
+    router.layer(middleware::from_fn_with_state(
+        kube_writes_enabled,
+        writes_guard,
+    ))
 }

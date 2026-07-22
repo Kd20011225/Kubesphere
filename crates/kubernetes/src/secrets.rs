@@ -12,7 +12,7 @@
 //! gains the user subject. Denials are audited too.
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
@@ -29,35 +29,101 @@ use crate::{
     retry, workloads,
 };
 
-pub fn routes() -> Router<CoreState> {
-    Router::new()
-        .route(
-            "/kubernetes/secrets",
-            axum::routing::get(list_secrets).post(create_secret),
-        )
-        .route(
-            "/kubernetes/secrets/{ns}/{name}",
-            axum::routing::get(get_secret)
-                .put(workloads::replace_resource::<Secret>)
-                .patch(workloads::patch_resource::<Secret>)
-                .delete(workloads::delete_resource::<Secret>),
-        )
-        .route(
-            "/kubernetes/secrets/{ns}/{name}/reveal",
-            axum::routing::post(reveal_secret),
-        )
+/// Create a Secret. The response is a metadata-only summary — the API server
+/// echoes back the full object (including base64 `data`), and that payload
+/// must never leave the platform on an unaudited path.
+#[utoipa::path(
+    post,
+    path = "/api/v1/kubernetes/secrets",
+    params(workloads::WriteQuery),
+    request_body(content = serde_json::Value, description = "Secret manifest (data/stringData accepted, never echoed back)"),
+    responses(
+        (status = 201, description = "Created Secret metadata (keys only, never values)", body = SecretSummary),
+        (status = 403, description = "RBAC denied or writes disabled", body = platform_common::error::ErrorBody),
+        (status = 409, description = "Secret already exists", body = platform_common::error::ErrorBody),
+    ),
+    tag = "kubernetes"
+)]
+pub async fn create_secret(
+    State(state): State<CoreState>,
+    Query(query): Query<workloads::WriteQuery>,
+    Json(body): Json<Secret>,
+) -> Result<(StatusCode, Json<SecretSummary>), AppError> {
+    let (status, Json(created)) = workloads::create_impl(&state, &query, body).await?;
+    Ok((status, Json(summarize(&created))))
 }
 
-async fn create_secret(
-    state: State<CoreState>,
-    query: Query<workloads::WriteQuery>,
-    body: Json<Secret>,
-) -> Result<(StatusCode, Json<Secret>), AppError> {
-    workloads::create_resource(state, query, body).await
+/// Replace a Secret (requires the current `resourceVersion`, like every
+/// replace). Returns metadata only.
+#[utoipa::path(
+    put,
+    path = "/api/v1/kubernetes/secrets/{ns}/{name}",
+    params(("ns" = String, Path), ("name" = String, Path), workloads::WriteQuery),
+    request_body(content = serde_json::Value, description = "Full Secret manifest with metadata.resourceVersion"),
+    responses(
+        (status = 200, description = "Replaced Secret metadata (keys only, never values)", body = SecretSummary),
+        (status = 400, description = "Missing resourceVersion", body = platform_common::error::ErrorBody),
+        (status = 409, description = "Stale resourceVersion", body = platform_common::error::ErrorBody),
+    ),
+    tag = "kubernetes"
+)]
+pub async fn replace_secret(
+    State(state): State<CoreState>,
+    Path((ns, name)): Path<(String, String)>,
+    Query(query): Query<workloads::WriteQuery>,
+    Json(body): Json<Secret>,
+) -> Result<Json<SecretSummary>, AppError> {
+    let Json(replaced) = workloads::replace_impl(&state, &query, &ns, &name, body).await?;
+    Ok(Json(summarize(&replaced)))
+}
+
+/// Merge-patch a Secret. Returns metadata only — patching a Secret must not
+/// become a backdoor that reads its values back (the audited `reveal`
+/// endpoint is the only value-reading path).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/kubernetes/secrets/{ns}/{name}",
+    params(("ns" = String, Path), ("name" = String, Path), workloads::WriteQuery),
+    request_body(content = serde_json::Value, description = "JSON merge patch"),
+    responses(
+        (status = 200, description = "Patched Secret metadata (keys only, never values)", body = SecretSummary),
+        (status = 404, description = "Secret not found", body = platform_common::error::ErrorBody),
+    ),
+    tag = "kubernetes"
+)]
+pub async fn patch_secret(
+    State(state): State<CoreState>,
+    Path((ns, name)): Path<(String, String)>,
+    Query(query): Query<workloads::WriteQuery>,
+    Json(patch): Json<serde_json::Value>,
+) -> Result<Json<SecretSummary>, AppError> {
+    let Json(patched) = workloads::patch_impl(&state, &query, &ns, &name, patch).await?;
+    Ok(Json(summarize(&patched)))
+}
+
+/// Delete a Secret. The API server may return the deleted object in its
+/// response; the platform discards it so no value ever crosses this path.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/kubernetes/secrets/{ns}/{name}",
+    params(("ns" = String, Path), ("name" = String, Path), workloads::WriteQuery),
+    responses(
+        (status = 200, description = "Secret deleted", body = serde_json::Value),
+        (status = 404, description = "Secret not found", body = platform_common::error::ErrorBody),
+    ),
+    tag = "kubernetes"
+)]
+pub async fn delete_secret(
+    State(state): State<CoreState>,
+    Path((ns, name)): Path<(String, String)>,
+    Query(query): Query<workloads::WriteQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    workloads::delete_impl::<Secret>(&state, &query, &ns, &name).await
 }
 
 /// Metadata-only view of a Secret. The `data`/`stringData` payloads are
-/// never serialized into this type.
+/// never serialized into this type. `resource_version` is included so
+/// clients can still do optimistic-concurrency replaces.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SecretSummary {
     pub name: String,
@@ -68,6 +134,8 @@ pub struct SecretSummary {
     /// Key names only — never values.
     pub keys: Vec<String>,
     pub immutable: bool,
+    #[schema(nullable = false)]
+    pub resource_version: Option<String>,
     #[schema(nullable = false)]
     pub created_at: Option<String>,
 }
@@ -85,6 +153,7 @@ fn summarize(secret: &Secret) -> SecretSummary {
         secret_type: secret.type_.clone(),
         keys,
         immutable: secret.immutable.unwrap_or(false),
+        resource_version: secret.metadata.resource_version.clone(),
         created_at: secret
             .metadata
             .creation_timestamp
