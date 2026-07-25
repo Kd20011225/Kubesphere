@@ -7,6 +7,17 @@
 //! write path. GVK resolution goes through API-server discovery, so CRDs and
 //! built-ins work alike. With `?dry_run=All` the API server validates and
 //! returns the objects without persisting them.
+//!
+//! Multi-document semantics:
+//! 1. **Parse**: every document must parse as YAML; a single malformed
+//!    document fails the whole request (400) and nothing touches the cluster.
+//! 2. **Validate**: every document is applied with `dry_run=All` first. Any
+//!    validation failure (unknown kind, schema violation, RBAC, ...) fails
+//!    the whole request and **nothing is persisted**.
+//! 3. **Apply**: only then are the documents applied for real, in order.
+//!    This phase is NOT transactional — a mid-flight failure (e.g. a field
+//!    ownership conflict on document 3) leaves earlier documents applied,
+//!    and the error message says exactly which document failed.
 
 use axum::{
     Json,
@@ -45,18 +56,23 @@ pub struct ApplyResult {
 }
 
 /// Split a multi-document YAML string into documents, skipping empties and
-/// comment-only docs.
-fn split_documents(yaml: &str) -> Vec<serde_yaml_ng::Value> {
-    yaml.split("\n---")
-        .filter_map(|doc| {
-            let trimmed = doc.trim().trim_start_matches("---").trim();
-            if trimmed.is_empty() || trimmed.lines().all(|l| l.trim_start().starts_with('#')) {
-                return None;
-            }
-            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(trimmed).ok()
-        })
-        .filter(|v| !v.is_null())
-        .collect()
+/// comment-only docs. Strict: one malformed document fails the whole request
+/// (with its 1-based index) instead of being silently dropped.
+fn split_documents(yaml: &str) -> Result<Vec<serde_yaml_ng::Value>, AppError> {
+    let mut docs = Vec::new();
+    for (idx, raw) in yaml.split("\n---").enumerate() {
+        let trimmed = raw.trim().trim_start_matches("---").trim();
+        if trimmed.is_empty() || trimmed.lines().all(|l| l.trim_start().starts_with('#')) {
+            continue;
+        }
+        let doc = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(trimmed).map_err(|e| {
+            AppError::Validation(format!("YAML document #{} is malformed: {e}", idx + 1))
+        })?;
+        if !doc.is_null() {
+            docs.push(doc);
+        }
+    }
+    Ok(docs)
 }
 
 #[utoipa::path(
@@ -77,23 +93,52 @@ pub async fn apply_yaml(
     body: String,
 ) -> Result<(StatusCode, Json<Vec<ApplyResult>>), AppError> {
     let client = error::client(&state)?;
-    let docs = split_documents(&body);
+    let docs = split_documents(&body)?;
     if docs.is_empty() {
         return Err(AppError::Validation(
             "no YAML documents found in request body".to_string(),
         ));
     }
+    let dry_run = query.dry_run.as_deref() == Some("All");
 
-    let params = PatchParams {
-        dry_run: query.dry_run.as_deref() == Some("All"),
+    // Phase 1: server-side dry run over ALL documents. Any failure aborts the
+    // request before a single object is persisted.
+    let validate_params = PatchParams {
+        dry_run: true,
         field_manager: Some(FIELD_MANAGER.to_string()),
         force: true,
         ..PatchParams::default()
     };
+    let mut validated = Vec::with_capacity(docs.len());
+    for (idx, doc) in docs.iter().enumerate() {
+        let result = apply_one(&client, doc.clone(), &validate_params)
+            .await
+            .map_err(|e| e.annotate(&format!("YAML document #{}", idx + 1)))?;
+        validated.push(result);
+    }
+    if dry_run {
+        return Ok((StatusCode::OK, Json(validated)));
+    }
 
+    // Phase 2: real apply, in document order. NOT transactional — the error
+    // names the failing document and warns that earlier ones may be applied.
+    let params = PatchParams {
+        dry_run: false,
+        field_manager: Some(FIELD_MANAGER.to_string()),
+        force: true,
+        ..PatchParams::default()
+    };
     let mut results = Vec::with_capacity(docs.len());
-    for doc in docs {
-        results.push(apply_one(&client, doc, &params).await?);
+    for (idx, doc) in docs.iter().enumerate() {
+        let result = apply_one(&client, doc.clone(), &params)
+            .await
+            .map_err(|e| {
+                e.annotate(&format!(
+                "YAML document #{} (non-transactional: earlier documents may already be applied)",
+                idx + 1
+            ))
+            })?;
+        results.push(result);
     }
     Ok((StatusCode::OK, Json(results)))
 }
@@ -159,7 +204,17 @@ mod tests {
     #[test]
     fn split_documents_skips_empties_and_comments() {
         let yaml = "# just a comment\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\n\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n";
-        let docs = split_documents(yaml);
+        let docs = split_documents(yaml).expect("valid yaml");
         assert_eq!(docs.len(), 2);
+    }
+
+    #[test]
+    fn split_documents_rejects_malformed_document() {
+        // A malformed second document must fail the whole request (naming the
+        // document index) rather than being silently dropped — silently
+        // dropping it would apply document 1 and report success.
+        let yaml = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\n  bad: [unclosed\n";
+        let err = split_documents(yaml).expect_err("must reject malformed doc");
+        assert!(err.to_string().contains("document #2"), "{err}");
     }
 }

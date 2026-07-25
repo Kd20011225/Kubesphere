@@ -12,12 +12,14 @@ use std::{
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
-    http::{HeaderValue, header::HeaderName},
+    http::{HeaderValue, Method, header::HeaderName},
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use platform_common::error::AppError;
+use platform_common::{error::AppError, principal::Principal};
 use uuid::Uuid;
+
+use crate::{extract::AuthPrincipal, state::CoreState};
 
 /// Header carrying the request/correlation id, end to end.
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -153,6 +155,77 @@ pub async fn rate_limit(
         AppError::RateLimited.into_response()
     }
 }
+
+/// Paths that never require authentication: health probes, the auth endpoints
+/// themselves (login/callback/breakglass), OpenAPI docs and metrics.
+fn is_public_path(method: &Method, path: &str) -> bool {
+    matches!(
+        path,
+        "/livez" | "/readyz" | "/metrics" | "/api-docs/openapi.json"
+    ) || path.starts_with("/api/v1/auth/login")
+        || path.starts_with("/api/v1/auth/callback")
+        || path.starts_with("/api/v1/auth/breakglass")
+        // OIDC discovery helper
+        || path.starts_with("/api/v1/auth/issuer")
+        // Static console assets (the SPA login page must load unauthenticated)
+        || (!path.starts_with("/api/") && method == Method::GET)
+}
+
+/// Authentication middleware (ADR 0005: auth as middleware, not in handlers).
+///
+/// Extracts the Bearer token from the `Authorization` header, validates it via
+/// the configured [`IdentityProvider`], checks revocation via [`SessionStore`],
+/// and inserts an [`AuthPrincipal`] into request extensions. Handlers opt into
+/// requiring it via the `AuthPrincipal` extractor.
+///
+/// When `state.auth_required` is false (default during the M2 rollout), a
+/// missing/invalid token is allowed through with no principal attached — so the
+/// platform keeps serving the M1 surface until every route is protected.
+pub async fn auth(State(state): State<CoreState>, mut req: Request, next: Next) -> Response {
+    if is_public_path(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+
+    // Extract the bearer token (Authorization: Bearer <jwt>).
+    let token = req
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").map(str::to_string));
+
+    let Some(token) = token else {
+        if state.auth_required {
+            return AppError::Unauthorized("missing bearer token".into()).into_response();
+        }
+        return next.run(req).await;
+    };
+
+    match state.identity.validate_token(&token).await {
+        Ok(principal) => {
+            // Revocation check (fail closed: a revoked token is rejected even
+            // when auth is optional).
+            if let Some(jti) = principal.jti()
+                && state.session.is_revoked(jti).await
+            {
+                return AppError::Unauthorized("session revoked".into()).into_response();
+            }
+            req.extensions_mut()
+                .insert(AuthPrincipal(Arc::new(principal)));
+            next.run(req).await
+        }
+        Err(err) => {
+            if state.auth_required {
+                err.into_response()
+            } else {
+                // Auth optional + bad token: pass through anonymous.
+                next.run(req).await
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _ensure_principal_used(_p: &Principal) {}
 
 #[cfg(test)]
 mod tests {

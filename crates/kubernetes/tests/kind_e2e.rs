@@ -31,7 +31,9 @@ async fn app() -> Router {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/unused")
         .expect("lazy pool");
-    let state = CoreState::new(pool, platform_core::metrics::install()).with_kube(channel);
+    let state = CoreState::new(pool, platform_core::metrics::install())
+        .with_kube(channel)
+        .with_kube_writes(true);
     platform_core::build_router(
         state,
         &MiddlewareConfig {
@@ -41,7 +43,7 @@ async fn app() -> Router {
             rate_limit_per_second: 10_000,
             rate_limit_window: Duration::from_secs(1),
         },
-        vec![kubernetes::routes()],
+        vec![kubernetes::routes(true)],
         platform_core::openapi::build_openapi(Vec::new()),
     )
 }
@@ -75,6 +77,33 @@ async fn request(
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// POST a YAML body to the apply endpoint and return (status, json body).
+async fn post_yaml(app: &Router, yaml: String, suffix: &str) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/kubernetes/apply{suffix}"))
+                .header("content-type", "application/yaml")
+                .body(Body::from(yaml))
+                .expect("request build"),
+        )
+        .await
+        .expect("router oneshot");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body collect")
+        .to_bytes();
+    (
+        status,
+        serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
     )
 }
 
@@ -248,6 +277,10 @@ async fn object_lifecycle_against_kind() {
     });
     let (status, body) = request(&app, "POST", "/api/v1/kubernetes/secrets", Some(secret)).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(
+        !body.to_string().contains("s3cr3t-e2e") && !body.to_string().contains("czNjcjN0"),
+        "create response must not echo secret values: {body}"
+    );
 
     let (status, body) = request(
         &app,
@@ -273,6 +306,48 @@ async fn object_lifecycle_against_kind() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!body.to_string().contains("s3cr3t-e2e"), "{body}");
+    let secret_rv = body["resource_version"]
+        .as_str()
+        .expect("summary carries resourceVersion for replace")
+        .to_string();
+
+    // 5b. Write paths must not be value backdoors: PATCH {} used to return
+    //     the full object (base64 data included) with no access check and no
+    //     audit event. Every write response is now a metadata-only summary.
+    for (method, payload) in [
+        ("PATCH", json!({})),
+        (
+            "PUT",
+            json!({
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": {
+                    "name": "e2e-secret",
+                    "namespace": ns,
+                    "resourceVersion": secret_rv,
+                },
+                "stringData": { "password": "s3cr3t-e2e" },
+            }),
+        ),
+    ] {
+        let (status, body) = request(
+            &app,
+            method,
+            &format!("/api/v1/kubernetes/secrets/{ns}/e2e-secret"),
+            Some(payload),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{method}: {body}");
+        let text = body.to_string();
+        assert!(
+            !text.contains("s3cr3t-e2e") && !text.contains("czNjcjN0"),
+            "{method} response leaked a secret value: {text}"
+        );
+        assert!(
+            body["keys"].is_array(),
+            "{method} must return a metadata summary: {text}"
+        );
+    }
 
     let (status, body) = request(
         &app,
@@ -307,6 +382,74 @@ async fn object_lifecycle_against_kind() {
             "apply round {round} must be idempotent"
         );
     }
+
+    // 6b. Multi-document apply: one bad document fails the WHOLE request and
+    //     nothing is persisted — no partial application.
+    // Malformed YAML in document #2.
+    let mixed = format!(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: e2e-mixed-ok\n  namespace: {ns}\n---\n  broken: [unclosed\n"
+    );
+    let (status, body) = post_yaml(&app, mixed, "").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("document #2"),
+        "{body}"
+    );
+    let (status, _) = request(
+        &app,
+        "GET",
+        &format!("/api/v1/kubernetes/configmaps/{ns}/e2e-mixed-ok"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "document #1 must not be persisted when #2 is malformed"
+    );
+
+    // Well-formed YAML but server-side invalid (uppercase object name) in
+    // document #2 — caught by the validate phase before any real apply.
+    let mixed = format!(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: e2e-mixed-ok2\n  namespace: {ns}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: INVALID_Name\n  namespace: {ns}\n"
+    );
+    let (status, body) = post_yaml(&app, mixed, "").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "K8S_INVALID", "{body}");
+    let (status, _) = request(
+        &app,
+        "GET",
+        &format!("/api/v1/kubernetes/configmaps/{ns}/e2e-mixed-ok2"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "document #1 must not be persisted when #2 fails validation"
+    );
+
+    // Whole-request dry run: validates without persisting anything.
+    let dry = format!(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: e2e-apply-dry\n  namespace: {ns}\n"
+    );
+    let (status, body) = post_yaml(&app, dry, "?dry_run=All").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = request(
+        &app,
+        "GET",
+        &format!("/api/v1/kubernetes/configmaps/{ns}/e2e-apply-dry"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "dry-run apply must not persist"
+    );
 
     // 7. Unknown resource -> 404 K8S_NOT_FOUND.
     let (status, body) = request(

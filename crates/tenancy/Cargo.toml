@@ -1,0 +1,27 @@
+[package]
+name = "tenancy"
+version.workspace = true
+edition.workspace = true
+
+# M2 platform crate (ADR 0001: platform owns the tenant hierarchy). Owns the
+# registered_clusters/workspaces/projects tables and the tenant-scope service
+# that L4's tenant filtering consumes. Follows the reservation template.
+
+[dependencies]
+platform-common = { path = "../platform-common" }
+platform-core = { path = "../platform-core" }
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+http-body-util = "0.1"
+identity = { path = "../identity" }

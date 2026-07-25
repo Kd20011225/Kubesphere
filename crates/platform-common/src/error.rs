@@ -69,6 +69,36 @@ pub enum AppError {
     #[error("kubernetes API server error: {0}")]
     KubeUpstream(String),
 
+    /// This platform instance runs with cluster writes disabled
+    /// (`KUBE_WRITES_ENABLED` unset/false) — the safe default while there is
+    /// no end-user authentication (ADR 0005).
+    #[error(
+        "kubernetes write operations are disabled on this platform instance (set KUBE_WRITES_ENABLED=true to allow them)"
+    )]
+    KubeWritesDisabled,
+
+    // --- M2 identity & authorization (ADR 0005) ---------------------------
+    /// No valid credential presented, or the session was revoked.
+    #[error("authentication required: {0}")]
+    Unauthorized(String),
+
+    /// Authenticated, but the principal lacks permission for this action.
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    /// The action targets a tenant the principal has no scope over
+    /// (cross-workspace / cross-project access).
+    #[error("tenant scope violation: {0}")]
+    TenantScopeViolation(String),
+
+    /// The requested cluster id is not registered with the platform.
+    #[error("cluster not registered: {0}")]
+    ClusterNotRegistered(String),
+
+    /// Per-user impersonation was requested but is disabled on this instance.
+    #[error("impersonation is disabled (set KUBE_IMPERSONATION_ENABLED=true to enable)")]
+    ImpersonationDisabled,
+
     #[error("request body too large")]
     PayloadTooLarge,
 
@@ -95,6 +125,12 @@ impl AppError {
             Self::KubeConflict(_) => StatusCode::CONFLICT,
             Self::KubeInvalid(_) => StatusCode::BAD_REQUEST,
             Self::KubeUpstream(_) => StatusCode::BAD_GATEWAY,
+            Self::KubeWritesDisabled => StatusCode::FORBIDDEN,
+            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::TenantScopeViolation(_) => StatusCode::FORBIDDEN,
+            Self::ClusterNotRegistered(_) => StatusCode::NOT_FOUND,
+            Self::ImpersonationDisabled => StatusCode::FORBIDDEN,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -118,6 +154,12 @@ impl AppError {
             Self::KubeInvalid(_) => "K8S_INVALID",
             Self::KubeThrottled(_) => "K8S_THROTTLED",
             Self::KubeUpstream(_) => "K8S_UPSTREAM_ERROR",
+            Self::KubeWritesDisabled => "KUBE_WRITES_DISABLED",
+            Self::Unauthorized(_) => "UNAUTHORIZED",
+            Self::Forbidden(_) => "FORBIDDEN",
+            Self::TenantScopeViolation(_) => "TENANT_SCOPE_VIOLATION",
+            Self::ClusterNotRegistered(_) => "CLUSTER_NOT_REGISTERED",
+            Self::ImpersonationDisabled => "IMPERSONATION_DISABLED",
             Self::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
             Self::Timeout => "TIMEOUT",
             Self::Internal(_) => "INTERNAL_ERROR",
@@ -130,6 +172,23 @@ impl AppError {
             | Self::InsufficientResource { request_id }
             | Self::IdempotencyConflict { request_id } => Some(request_id.clone()),
             _ => None,
+        }
+    }
+
+    /// Prepend context (e.g. which YAML document failed) to the message while
+    /// preserving the variant — status code and error code stay stable.
+    pub fn annotate(self, context: &str) -> Self {
+        let wrap = |msg: String| format!("{context}: {msg}");
+        match self {
+            Self::Validation(m) => Self::Validation(wrap(m)),
+            Self::ClusterDisconnected(m) => Self::ClusterDisconnected(wrap(m)),
+            Self::KubeForbidden(m) => Self::KubeForbidden(wrap(m)),
+            Self::KubeNotFound(m) => Self::KubeNotFound(wrap(m)),
+            Self::KubeConflict(m) => Self::KubeConflict(wrap(m)),
+            Self::KubeInvalid(m) => Self::KubeInvalid(wrap(m)),
+            Self::KubeThrottled(m) => Self::KubeThrottled(wrap(m)),
+            Self::KubeUpstream(m) => Self::KubeUpstream(wrap(m)),
+            other => other,
         }
     }
 }

@@ -77,7 +77,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
   docker:
-    name: image build (non-root verified)
+    name: image build (non-root verified) + scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,21 +87,104 @@ jobs:
         run: |
           docker run --rm --entrypoint id k3s-platform:ci | grep -q 'uid=10001' \
             || { echo 'container must run as uid 10001'; exit 1; }
+      # Scan the SHIPPED image (OS + language layers), not just the Cargo graph
+      # or the npm tree separately. Fails on HIGH/CRITICAL.
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: k3s-platform:ci
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
 
   helm:
-    name: helm lint + template (no plaintext secrets)
+    name: helm lint + template (no plaintext secrets, read-only default)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - run: helm lint deploy/helm/k3s-platform
-      - name: Template with default values renders no Secret
+      - name: Default values render no Secret and grant no write verbs
         run: |
           helm template deploy/helm/k3s-platform > /tmp/rendered.yaml
           if grep -q '^kind: Secret' /tmp/rendered.yaml; then
             echo 'chart rendered a Secret with default values — credentials must come from outside'
             exit 1
           fi
+          # The writer ClusterRole/Binding must NOT appear with the default
+          # kubeWritesEnabled=false — the platform's ServiceAccount has read
+          # verbs only until the operator explicitly enables writes.
+          if grep -Eq 'name: .*-writer$' /tmp/rendered.yaml; then
+            echo 'default chart granted write verbs — must be opt-in'
+            exit 1
+          fi
+          # Read-only by default EXCEPT "create" on selfsubjectaccessreviews
+          # (the Secret-reveal permission check — create-only, does not mutate
+          # any workload resource). A genuine write rule always carries at
+          # least two of create/update/patch/delete, so any single-verb write
+          # line is the SSAR rule and is allowed.
+          while IFS= read -r line; do
+            count=$(printf '%s' "$line" | grep -oE '"(create|update|patch|delete)"' | wc -l | tr -d ' ')
+            if [ "$count" -ge 2 ]; then
+              echo "default chart rendered a multi-verb write rule — RBAC must be read-only by default:"
+              echo "$line"
+              exit 1
+            fi
+          done < <(grep -E 'verbs: \[.*"(create|update|patch|delete)"' /tmp/rendered.yaml)
+      - name: Read-only RBAC is bound; writer RBAC is absent by default
+        run: |
+          helm template deploy/helm/k3s-platform > /tmp/rendered.yaml
+          grep -q '^kind: ClusterRole$' /tmp/rendered.yaml
+          grep -q '^kind: ClusterRoleBinding$' /tmp/rendered.yaml
+          ! grep -Eq 'name: .*-writer$' /tmp/rendered.yaml
+      - name: kubeWritesEnabled=true renders writer RBAC
+        run: |
+          helm template deploy/helm/k3s-platform --set kubeWritesEnabled=true > /tmp/writer.yaml
+          grep -Eq 'name: .*-writer$' /tmp/writer.yaml
+          grep -Eq 'verbs: \[.*"(create|update|patch|delete)"' /tmp/writer.yaml
+      - name: Default NetworkPolicy denies ALL ingress
+        run: |
+          helm template deploy/helm/k3s-platform > /tmp/rendered.yaml
+          # With ingressFrom unset, the chart must render `ingress: []` (a
+          # NetworkPolicy whose ingress list is empty/omitted matches EVERY
+          # source — i.e. allows all — so a real deny-all needs the empty list).
+          python3 - <<'PY'
+          import yaml, sys
+          docs = list(yaml.safe_load_all(open('/tmp/rendered.yaml')))
+          nps = [d for d in docs if d and d.get('kind') == 'NetworkPolicy']
+          assert nps, 'NetworkPolicy must be rendered by default'
+          np = nps[0]
+          assert 'Ingress' in np['spec']['policyTypes'], 'Ingress policy missing'
+          assert np['spec'].get('ingress') == [], \
+              f'default NetworkPolicy must deny all ingress (ingress: []), got {np["spec"].get("ingress")!r}'
+          print('default NetworkPolicy denies all ingress: OK')
+          PY
+      - name: Configured ingressFrom opens the 8080 port rule
+        run: |
+          helm template deploy/helm/k3s-platform \
+            --set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.kubernetes.io/metadata.name=default' \
+            > /tmp/ingress.yaml
+          python3 - <<'PY'
+          import yaml
+          docs = list(yaml.safe_load_all(open('/tmp/ingress.yaml')))
+          np = next(d for d in docs if d and d.get('kind') == 'NetworkPolicy')
+          rules = np['spec']['ingress']
+          assert rules and any(p['port'] == 8080 for r in rules for p in r.get('ports', [])), \
+              'ingressFrom must produce a 8080 port rule'
+          assert any(r.get('from') for r in rules), 'ingressFrom must produce a from: list'
+          print('configured ingressFrom opens 8080 with sources: OK')
+          PY
+      - name: kubeWritesEnabled is a SINGLE switch (RBAC == env var)
+        run: |
+          # The writer RBAC and the KUBE_WRITES_ENABLED env var must move
+          # together — there is no separate config.kubeWritesEnabled to get
+          # out of sync.
+          helm template deploy/helm/k3s-platform > /tmp/ro.yaml
+          grep -q 'KUBE_WRITES_ENABLED: "false"' /tmp/ro.yaml
+          ! grep -Eq 'name: .*-writer$' /tmp/ro.yaml
+          helm template deploy/helm/k3s-platform --set kubeWritesEnabled=true > /tmp/rw.yaml
+          grep -q 'KUBE_WRITES_ENABLED: "true"' /tmp/rw.yaml
+          grep -Eq 'name: .*-writer$' /tmp/rw.yaml
       - name: Template renders required resources
         run: |
           for kind in Deployment Service ConfigMap PodDisruptionBudget NetworkPolicy ServiceAccount ClusterRole ClusterRoleBinding; do
@@ -109,7 +192,7 @@ jobs:
           done
 
   frontend:
-    name: frontend typecheck + build
+    name: frontend typecheck + build + npm audit
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -124,6 +207,22 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      # Supply-chain gate for the JS dependency tree (the Rust SBOM/cargo-audit
+      # jobs do not cover npm). Fails on high/critical advisories.
+      - run: npm run audit
+      - name: Generate frontend SBOM (CycloneDX)
+        run: |
+          npx --yes @cyclonedx/cyclonedx-npm@6.0.0 \
+            --output-file ../web-sbom.cdx.json --output-format json \
+            --omit dev --flatten-components
+          jq -e '.bomFormat == "CycloneDX"' ../web-sbom.cdx.json
+          jq -r '"npm components: \(.components | length)"' ../web-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-sbom
+          path: web-sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 30
 
   e2e-kind:
     name: kind e2e (UI -> API -> Kubernetes)
@@ -140,6 +239,11 @@ jobs:
       - uses: helm/kind-action@v1
         with:
           cluster_name: kind
+      - name: Install web deps + Playwright browser (chromium)
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
       # GitHub runners reach docker.io directly; no mirror needed there, and
       # the action already created a cluster named "kind" for us to reuse.
       - run: E2E_CLUSTER=kind E2E_REGISTRY_MIRROR="" scripts/e2e-kind.sh

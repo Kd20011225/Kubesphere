@@ -18,9 +18,12 @@ use axum::{Router, routing::get, routing::post};
 use sqlx::PgPool;
 
 /// Run this extension's database migrations (its own migration directory —
-/// extensions never touch core tables, ADR 0002).
+/// extensions never touch core tables, ADR 0002). `ignore_missing` tolerates
+/// sibling crates' migrations that share the single `_sqlx_migrations` table.
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator.run(pool).await
 }
 
 /// Mount point for every route of this extension, relative to the API root
