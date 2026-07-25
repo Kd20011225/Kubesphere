@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "audit": "npm audit --omit=dev --audit-level=high || (echo 'npm audit reported high/critical findings'; exit 1)",
+    "audit": "node scripts/audit.mjs",
     "e2e": "playwright test",
     "e2e:install": "playwright install --with-deps chromium"
   },

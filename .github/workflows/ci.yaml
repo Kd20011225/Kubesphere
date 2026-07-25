@@ -239,11 +239,11 @@ jobs:
       - uses: helm/kind-action@v1
         with:
           cluster_name: kind
-      # Playwright drives the REAL UI in the e2e script; install its browser
-      # before the script runs `npx playwright test`.
-      - name: Install Playwright browser (chromium)
+      - name: Install web deps + Playwright browser (chromium)
         working-directory: web
-        run: npx playwright install --with-deps chromium
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
       # GitHub runners reach docker.io directly; no mirror needed there, and
       # the action already created a cluster named "kind" for us to reuse.
       - run: E2E_CLUSTER=kind E2E_REGISTRY_MIRROR="" scripts/e2e-kind.sh
