@@ -14,19 +14,28 @@ FROM rust:1-slim-bookworm AS builder
 WORKDIR /app
 
 # --- dependency layer (cached while Cargo.toml/Cargo.lock are unchanged) ---
+# IMPORTANT: the COPY + stub set below MUST enumerate EVERY workspace member,
+# or `cargo build` in this layer fails to load the workspace manifest (a member
+# is listed in the root Cargo.toml but its Cargo.toml/src is absent here).
+# When adding a crate, add it to both the COPY block and the stub step.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/platform-common/Cargo.toml crates/platform-common/
 COPY crates/platform-core/Cargo.toml crates/platform-core/
 COPY crates/reservation/Cargo.toml crates/reservation/
 COPY crates/kubernetes/Cargo.toml crates/kubernetes/
+COPY crates/identity/Cargo.toml crates/identity/
+COPY crates/tenancy/Cargo.toml crates/tenancy/
 COPY crates/k3s-platform/Cargo.toml crates/k3s-platform/
 RUN mkdir -p crates/platform-common/src crates/platform-core/src \
              crates/reservation/src crates/kubernetes/src \
+             crates/identity/src crates/tenancy/src \
              crates/k3s-platform/src/bin \
     && echo '' > crates/platform-common/src/lib.rs \
     && echo '' > crates/platform-core/src/lib.rs \
     && echo '' > crates/reservation/src/lib.rs \
     && echo '' > crates/kubernetes/src/lib.rs \
+    && echo '' > crates/identity/src/lib.rs \
+    && echo '' > crates/tenancy/src/lib.rs \
     && echo 'fn main() {}' > crates/k3s-platform/src/main.rs \
     && cargo build --release -p k3s-platform \
     && rm -rf crates
