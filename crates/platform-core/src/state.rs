@@ -32,6 +32,11 @@ pub struct CoreState {
     /// enforced — the auth middleware inserts an anonymous-ish principal only
     /// when a token is present. Flipped to true once all routes are protected.
     pub auth_required: bool,
+    /// Identity auth-route service (the identity crate's `AuthService`),
+    /// stored as `Any` so core need not depend on the identity crate (ADR
+    /// 0002). Set by the binary; `None` in core-only builds. The identity
+    /// handlers downcast it.
+    pub auth_service: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl CoreState {
@@ -45,6 +50,7 @@ impl CoreState {
             session: Arc::new(NoopSessionStore),
             authz: Arc::new(DenyAllProvider),
             auth_required: false,
+            auth_service: None,
         }
     }
 
@@ -75,6 +81,11 @@ impl CoreState {
 
     pub fn with_auth_required(mut self, required: bool) -> Self {
         self.auth_required = required;
+        self
+    }
+
+    pub fn with_auth_service(mut self, svc: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        self.auth_service = Some(svc);
         self
     }
 }

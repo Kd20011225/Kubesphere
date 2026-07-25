@@ -1549,10 +1549,14 @@ dependencies = [
 name = "k3s-platform"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "identity",
  "kubernetes",
  "platform-common",
  "platform-core",
+ "rand 0.8.7",
  "reservation",
+ "rsa",
  "sqlx",
  "tokio",
  "tracing",

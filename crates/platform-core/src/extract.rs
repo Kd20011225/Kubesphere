@@ -91,3 +91,24 @@ impl std::ops::Deref for AuthPrincipal {
         &self.0
     }
 }
+
+/// The principal for the current request, or `None` when unauthenticated.
+///
+/// Unlike `Option<AuthPrincipal>` (whose axum `Handler` bound is finicky),
+/// this is a first-class extractor handlers use for endpoints that behave
+/// differently for anonymous vs. authenticated callers (e.g. `/auth/me`).
+#[derive(Debug, Clone)]
+pub struct MaybePrincipal(pub Option<Arc<Principal>>);
+
+impl<S> FromRequestParts<S> for MaybePrincipal
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(MaybePrincipal(
+            parts.extensions.get::<AuthPrincipal>().map(|p| p.0.clone()),
+        ))
+    }
+}

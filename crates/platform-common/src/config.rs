@@ -32,6 +32,23 @@ pub struct Config {
     /// authentication (ADR 0005), an unauthenticated write proxy with a
     /// cluster-write identity must be an explicit, deliberate choice.
     pub kube_writes_enabled: bool,
+
+    // --- M2 identity (ADR 0005) -------------------------------------------
+    /// Require authentication on every non-public route. Defaults to `false`
+    /// during the M2 rollout; flipped to true once every route is protected.
+    pub auth_required: bool,
+    /// OIDC issuer URL. When set, OIDC Authorization Code + PKCE is enabled.
+    pub oidc_issuer: Option<String>,
+    pub oidc_client_id: Option<String>,
+    pub oidc_client_secret: Option<String>,
+    pub oidc_redirect_url: Option<String>,
+    /// Enable local argon2 break-glass login (ADR 0005). Defaults to false.
+    pub breakglass_enabled: bool,
+    /// PEM RSA private key used to sign platform JWTs (M2). When absent the
+    /// binary generates an ephemeral key (dev/test only).
+    pub jwt_signing_key_pem: Option<String>,
+    /// Public origin of the SPA, for post-login redirect.
+    pub ui_origin: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +103,21 @@ impl Config {
         let cors_allowed_origins =
             parse_cors_origins(&env::var("CORS_ALLOWED_ORIGINS").unwrap_or_default());
 
+        // M2 identity.
+        let auth_required = parse_env("AUTH_REQUIRED", false)?;
+        let oidc_issuer = env::var("OIDC_ISSUER").ok().filter(|v| !v.is_empty());
+        let oidc_client_id = env::var("OIDC_CLIENT_ID").ok().filter(|v| !v.is_empty());
+        let oidc_client_secret = env::var("OIDC_CLIENT_SECRET")
+            .ok()
+            .filter(|v| !v.is_empty());
+        let oidc_redirect_url = env::var("OIDC_REDIRECT_URL").ok().filter(|v| !v.is_empty());
+        let breakglass_enabled = parse_env("BREAKGLASS_ENABLED", false)?;
+        let jwt_signing_key_pem = env::var("JWT_SIGNING_KEY_PEM")
+            .ok()
+            .filter(|v| !v.is_empty());
+        let ui_origin =
+            env::var("UI_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
+
         Ok(Self {
             database_url,
             bind_addr,
@@ -97,6 +129,14 @@ impl Config {
             rate_limit_window_secs,
             web_root,
             kube_writes_enabled,
+            auth_required,
+            oidc_issuer,
+            oidc_client_id,
+            oidc_client_secret,
+            oidc_redirect_url,
+            breakglass_enabled,
+            jwt_signing_key_pem,
+            ui_origin,
         })
     }
 }

@@ -52,7 +52,10 @@ CREATE TABLE permissions (
     code        TEXT NOT NULL UNIQUE,            -- e.g. k8s.secrets.reveal
     resource    TEXT NOT NULL,                   -- secrets | pods | * | nodes ...
     verb        TEXT NOT NULL,                   -- get|list|create|update|patch|delete|reveal|*
-    description TEXT
+    description TEXT,
+    -- The (resource, verb) pair is the natural key the engine matches on; it
+    -- must be unique so two permissions can't both claim the same grant.
+    UNIQUE (resource, verb)
 );
 
 CREATE TABLE role_permissions (

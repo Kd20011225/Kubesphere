@@ -14,12 +14,13 @@ use platform_common::{
     principal::{IdentitySource, Principal},
 };
 use sqlx::PgPool;
+use std::sync::Arc;
 
 use crate::{breakglass, jwt::JwtAuthority, repository};
 
 pub struct PgIdentityProvider {
     pool: PgPool,
-    authority: JwtAuthority,
+    authority: Arc<JwtAuthority>,
     breakglass_enabled: bool,
 }
 
@@ -27,9 +28,14 @@ impl PgIdentityProvider {
     pub fn new(pool: PgPool, authority: JwtAuthority, breakglass_enabled: bool) -> Self {
         Self {
             pool,
-            authority,
+            authority: Arc::new(authority),
             breakglass_enabled,
         }
+    }
+
+    /// Shared handle to the JWT authority (the auth routes use it to issue).
+    pub fn authority_handle(&self) -> Arc<JwtAuthority> {
+        self.authority.clone()
     }
 }
 
