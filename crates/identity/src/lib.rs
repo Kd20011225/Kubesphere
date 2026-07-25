@@ -28,9 +28,12 @@ use platform_core::CoreState;
 use sqlx::PgPool;
 
 /// Run this crate's migrations (own directory; never touches other crates'
-/// tables, ADR 0002).
+/// tables, ADR 0002). `ignore_missing` tolerates sibling crates' migrations
+/// that share the single `_sqlx_migrations` table (tenancy, audit, ...).
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator.run(pool).await
 }
 
 /// Everything needed to mount the identity routes + providers at startup.

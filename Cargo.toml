@@ -7,6 +7,7 @@ members = [
     "crates/platform-common",
     "crates/platform-core",
     "crates/reservation",
+    "crates/tenancy",
 ]
 
 [workspace.package]
