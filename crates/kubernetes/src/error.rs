@@ -53,14 +53,42 @@ pub fn map(err: kube::Error) -> AppError {
     }
 }
 
-/// A missing channel (no kubeconfig anywhere) surfaces as 503.
+/// Resolve the ambient (boot-time) cluster client. M2's per-request handler
+/// path (`client_for`) takes an explicit cluster id + principal; this helper
+/// is the single-cluster fallback used while the `{cluster}` route surface is
+/// being rolled out (L3a). A missing/disconnected channel surfaces as 503.
 pub fn client(state: &platform_core::CoreState) -> Result<kube::Client, AppError> {
-    state.kube.client().cloned().ok_or_else(|| {
-        disconnected(match state.kube.state() {
-            platform_core::kube_channel::ConnState::Disabled { reason } => reason,
-            _ => "no kubernetes client configured".to_string(),
-        })
-    })
+    state
+        .kube
+        .client_for(platform_core::kube_registry::AMBIENT, &system_principal())
+}
+
+/// A synthetic principal for ambient/system-initiated calls (the `{cluster}`
+/// surface not yet threaded through handlers). Real per-request callers pass
+/// the authenticated principal; this exists only for the transitional path.
+fn system_principal() -> platform_common::principal::Principal {
+    use platform_common::principal::{IdentitySource, Principal};
+    Principal {
+        user_id: uuid::Uuid::nil(),
+        subject: "system:platform".into(),
+        display_name: "platform".into(),
+        email: None,
+        source: IdentitySource::Oidc,
+        groups: vec![],
+        tenant_scope: None,
+        jti: None,
+    }
+}
+
+/// Resolve a client for a specific cluster + authenticated principal. This is
+/// the L3+ handler path: every namespaced handler will pass the cluster id
+/// from the route and the principal from the auth middleware.
+pub fn client_for(
+    state: &platform_core::CoreState,
+    cluster_id: uuid::Uuid,
+    principal: &platform_common::principal::Principal,
+) -> Result<kube::Client, AppError> {
+    state.kube.client_for(cluster_id, principal)
 }
 
 /// True when retrying the *same idempotent request* may succeed: transport

@@ -87,7 +87,9 @@ pub async fn cluster_status(
     State(state): State<CoreState>,
 ) -> Result<Json<ClusterStatus>, AppError> {
     let client = error::client(&state)?;
-    let connectivity = state.kube.state();
+    let connectivity = state.kube.ambient_state().unwrap_or(ConnState::Disabled {
+        reason: "no ambient cluster".to_string(),
+    });
 
     let (version, nodes, namespaces) = if matches!(connectivity, ConnState::Connected { .. }) {
         let version = match &connectivity {

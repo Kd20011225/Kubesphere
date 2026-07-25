@@ -8,6 +8,7 @@
 pub mod extract;
 pub mod health;
 pub mod kube_channel;
+pub mod kube_registry;
 pub mod metrics;
 pub mod middleware;
 pub mod openapi;

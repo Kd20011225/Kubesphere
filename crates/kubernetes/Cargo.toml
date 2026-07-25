@@ -17,6 +17,7 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
+uuid.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
 futures.workspace = true

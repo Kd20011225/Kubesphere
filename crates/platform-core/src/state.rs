@@ -9,15 +9,16 @@ use platform_common::auth::{
 };
 use sqlx::PgPool;
 
-use crate::kube_channel::KubeChannel;
+use crate::{kube_channel::KubeChannel, kube_registry::KubeRegistry};
 
 #[derive(Clone)]
 pub struct CoreState {
     pub pool: PgPool,
     pub metrics: PrometheusHandle,
-    /// Channel to the Kubernetes API server (ADR 0002). Disabled in
-    /// core-only tests and deployments without a cluster.
-    pub kube: KubeChannel,
+    /// Multi-cluster Kubernetes registry (ADR 0002 + ADR 0001). Holds the
+    /// boot-time ambient channel plus clusters onboarded at runtime. Disabled
+    /// (empty) in core-only tests and deployments without a cluster.
+    pub kube: KubeRegistry,
     /// Whether Kubernetes write operations are allowed (default: false —
     /// read-only until end-user authentication lands, ADR 0005).
     pub kube_writes_enabled: bool,
@@ -44,7 +45,7 @@ impl CoreState {
         Self {
             pool,
             metrics,
-            kube: KubeChannel::disabled("not configured"),
+            kube: KubeRegistry::empty(),
             kube_writes_enabled: false,
             identity: Arc::new(DenyAllProvider),
             session: Arc::new(NoopSessionStore),
@@ -54,8 +55,18 @@ impl CoreState {
         }
     }
 
+    /// Wrap a single ambient (boot-time) channel into the registry — the M1
+    /// deployment shape, where the platform manages one in-cluster/kubeconfig
+    /// cluster.
     pub fn with_kube(mut self, kube: KubeChannel) -> Self {
-        self.kube = kube;
+        self.kube = KubeRegistry::from_ambient(kube);
+        self
+    }
+
+    /// Set the registry directly (advanced: tests that register multiple
+    /// clusters).
+    pub fn with_kube_registry(mut self, registry: KubeRegistry) -> Self {
+        self.kube = registry;
         self
     }
 
